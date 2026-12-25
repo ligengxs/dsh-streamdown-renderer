@@ -1,0 +1,209 @@
+import React, {useContext, useState, useEffect, useMemo} from 'react'
+import {Streamdown,defaultRemarkPlugins,defaultRehypePlugins} from 'streamdown/core'
+import hljs from 'highlight.js/lib/common'
+import {parts,fileTarget,mediaUrl,protectDrives} from './content.js'
+import {h} from 'hastscript'
+import {visitParents} from 'unist-util-visit-parents'
+import {Extensions} from './extensions.jsx'
+import {useAddons,watchFeatures} from './addons.js'
+import {Diagram} from './mermaid.jsx'
+import css from './theme.css'
+import manifest from '../bundle/package.json'
+
+const ns = 'local-streamdown'
+const Context = React.createContext(null)
+const remark = [...Object.values(defaultRemarkPlugins),protectDrives]
+const messages = {
+  zh:{
+    options:'可选功能',scope:'安装和卸载由主机共享，启用状态仅保存在当前浏览器。请只安装可信包。',cjk:'中文排版',math:'数学公式',mermaid:'Mermaid 图表',temporary:'设置仅在当前页面生效。',
+    install:'安装',uninstall:'卸载',enable:'启用',custom:'自定义包',installing:'安装中…',uninstalling:'卸载中…',loadingList:'正在读取扩展…',refresh:'刷新',
+    invalid:'请输入 @streamdown/ 下的有效包名。',duplicate:'已安装，请在上方管理。',forbidden:'仅主机所有者可管理扩展。',
+    unsupported:'扩展与当前 Streamdown 不兼容。',notFound:'在 npm 上未找到此包。',busy:'其他安装正在进行，请稍后刷新。',
+    installFailed:'安装失败，请检查主机的网络、npm 和写入权限。',uninstallFailed:'卸载失败，请检查写入权限。',
+    offline:'无法获取扩展列表。',conflict:'请先关闭同类型的扩展。',loadFailed:'扩展加载失败，请重试。',
+    loading:'正在绘制图表…',failed:'图表渲染失败，已显示源码。',source:'查看源码',
+    note:'说明',tip:'提示',important:'重要',warning:'注意',caution:'警告',think:'思考过程',thinking:'正在思考',stop:'已停止',copy:'复制',copied:'已复制',fail:'复制失败',image:'查看图片',missing:'图片不可用',error:'排版失败，已显示原文',unknown:'暂不支持此内容'},
+  en:{
+    options:'Optional features',scope:'Installs are shared on this host. Switches apply to this browser. Use trusted packages only.',cjk:'CJK typography',math:'Math',mermaid:'Mermaid diagrams',temporary:'Settings apply to this page only.',
+    install:'Install',uninstall:'Uninstall',enable:'Enable',custom:'Custom package',installing:'Installing…',uninstalling:'Removing…',loadingList:'Loading extensions…',refresh:'Refresh',
+    invalid:'Enter a valid @streamdown/ package name.',duplicate:'Already installed. Manage it above.',forbidden:'Only the host owner can manage extensions.',
+    unsupported:'Incompatible Streamdown extension.',notFound:'Package not found on npm.',busy:'Another installation is in progress. Refresh shortly.',
+    installFailed:'Install failed. Check network, npm and write access on the host.',uninstallFailed:'Uninstall failed. Check write access.',
+    offline:'Could not load extensions.',conflict:'Disable the other provider first.',loadFailed:'Could not load extension. Try again.',
+    loading:'Rendering diagram…',failed:'Unable to render the diagram. Showing source.',source:'View source',
+    note:'Note',tip:'Tip',important:'Important',warning:'Warning',caution:'Caution',think:'Reasoning',thinking:'Thinking',stop:'Stopped',copy:'Copy',copied:'Copied',fail:'Copy failed',image:'View image',missing:'Image unavailable',error:'Formatting failed. Showing source.',unknown:'Unsupported content'}
+}
+
+// Transform only sanitized nodes. Titles and captions stay plain text.
+export const layout = ({t}) => tree => visitParents(tree, 'element', (node, parents) => {
+  const {tagName,children} = node
+  if (tagName === 'img') node.data = {linked:parents.some(p=>p.tagName==='a')}
+  if (tagName === 'p') {
+    const figures = []
+    for (const item of children) {
+      if (item.type==='text' && !item.value.trim()) continue
+      const img = item.tagName==='a' && item.children.length===1 ? item.children[0] : item
+      if (img.tagName!=='img') return
+      const caption = img.properties.title
+      figures.push(h('figure',item,caption && h('figcaption',caption)))
+    }
+    if (figures.length) Object.assign(node,h('div.sdr-gallery',figures))
+  }
+  if (tagName !== 'blockquote') return
+  const first = children.find(n=>n.type==='element')
+  const lead = first?.tagName==='p' && first.children[0]
+  const match = lead?.type==='text' && /^\[!(note|tip|important|warning|caution)\]([+-]?)(?=\s|$)[ \t]*([^\n]*)\n?/i.exec(lead.value)
+  if (!match) return
+  const [marker,kind,fold,title] = match
+  lead.value = lead.value.slice(marker.length)
+  if (!lead.value && first.children.length===1) children.splice(children.indexOf(first),1)
+  const props = {dataKind:kind.toLowerCase(),open:fold==='+'}
+  const label = h(fold?'summary':'strong', title.trim() || t(props.dataKind))
+  Object.assign(node, h(fold?'details.sdr-note':'aside.sdr-note', props, label, children))
+})
+
+function Resource({node,href,src,alt,title,children}) {
+  const {cwd,openFile,running,t} = useContext(Context)
+  const [bad,setBad] = useState(null)
+  const path = node.tagName==='img' ? src : href
+  const external = /^https?:\/\//i.test(path)
+  const target = !external && fileTarget(path,cwd)
+  const link = {href:path,target:'_blank',rel:'noreferrer noopener'}
+  if (node.tagName==='img') {
+    if (running) return <span className="sdr-pending">{alt}</span>
+    const url = external ? src : target && mediaUrl(globalThis.document?.baseURI,target.path)
+    if (!url || url===bad) return <span className="sdr-muted">{t('missing')}{alt && ' · '+alt}</span>
+    const label = alt || title || t('image')
+    const photo = <img src={url} alt={label} loading="lazy" referrerPolicy="no-referrer" onError={()=>setBad(url)}/>
+    if (node.data?.linked) return photo
+    if (external) return <a {...link} aria-label={label}>{photo}</a>
+    return <button className="sdr-photo" type="button" aria-label={label} onClick={()=>openFile(target.path)}>{photo}</button>
+  }
+  if (external) return <a {...link}>{children}</a>
+  if (!target || running) return <span>{children}</span>
+  const open = () => openFile(target.path, target.line ? {line:target.line} : undefined)
+  return <button className="sdr-file" type="button" title={target.path} onClick={open}>{children}</button>
+}
+
+function Highlight({plugin,raw,lang,useTheme,children}) {
+  const dark = useTheme(s=>s.active.colorScheme)==='dark'
+  const [result,setResult] = useState(null)
+  useEffect(()=>{
+    let live = true
+    const show = value=>{if (live && value?.tokens) setResult({raw,lang,plugin,value})}
+    try {
+      if (plugin.supportsLanguage(lang))
+        show(plugin.highlight({code:raw,language:lang,themes:plugin.getThemes()},show))
+    } catch {setResult(null)}
+    return ()=>{live=false}
+  },[plugin,raw,lang])
+  if (result?.raw!==raw || result.lang!==lang || result.plugin!==plugin) return children
+  return <code>{result.value.tokens.map((line,i)=><React.Fragment key={i}>
+    {i>0 && '\n'}{line.map((token,j)=><span key={j} style={{color:dark && token.htmlStyle?.['--shiki-dark'] || token.htmlStyle?.color || token.color}}>{token.content}</span>)}
+  </React.Fragment>)}</code>
+}
+
+function CodeBlock({node,children}) {
+  const {running,t,plugins,useTheme} = useContext(Context)
+  const {mermaid,code:highlighter,renderers} = plugins
+  const [status,setStatus] = useState('copy')
+  const [code] = node.children
+  const raw = code?.children?.[0]?.value
+  const lang = code?.properties?.className?.find?.(c=>c.startsWith('language-'))?.slice(9) || ''
+  const html = useMemo(()=>!running && typeof raw==='string' && raw.length<=60000 && hljs.getLanguage(lang)
+    ? hljs.highlight(raw,{language:lang,ignoreIllegals:true}).value : null, [raw,lang,running])
+  useEffect(()=>{
+    if (status==='copy') return
+    const timer = setTimeout(()=>setStatus('copy'),1800)
+    return ()=>clearTimeout(timer)
+  },[status])
+  async function copy() {
+    try {await navigator.clipboard.writeText(raw.replace(/\n$/,''));setStatus('copied')}
+    catch {setStatus('fail')}
+  }
+  if (typeof raw!=='string') return <pre>{children}</pre>
+  const renderer = renderers?.find(r=>[r.language].flat().includes(lang))
+  if (renderer) return <renderer.component code={raw} language={lang} isIncomplete={running} meta={code.data?.meta}/>
+  const fallback = html ? <code dangerouslySetInnerHTML={{__html:html}}/> : <code>{raw}</code>
+  const block = <div className="sdr-code">
+    <div className="sdr-bar" data-text-interaction-exclude=""><span>{lang}</span>
+      <button type="button" onClick={copy} aria-live="polite">{t(status)}</button>
+    </div>
+    <pre tabIndex={0}>{highlighter && !running && raw.length<=60000
+      ? <Highlight plugin={highlighter} raw={raw} lang={lang} useTheme={useTheme}>{fallback}</Highlight>
+      : fallback}</pre>
+  </div>
+  if (!mermaid || running || lang.toLowerCase()!=='mermaid') return block
+  return <Diagram mermaid={mermaid} source={raw} code={block} useTheme={useTheme} t={t}/>
+}
+
+const components = {
+  a:Resource, img:Resource, pre:CodeBlock, code:'code', p:'p', blockquote:'blockquote',
+  table:({children})=><div className="sdr-table" tabIndex={0}><table>{children}</table></div>,
+  strong:'strong',em:'em',del:'del',h1:'h1',h2:'h2',h3:'h3',h4:'h4',h5:'h5',h6:'h6'
+}
+
+class Markdown extends React.Component {
+  state = {failed:false}
+  static getDerivedStateFromError() {return {failed:true}}
+  render() {
+    const {text,running,t,rehype,plugins} = this.props
+    if (this.state.failed) return <div><small>{t('error')}</small><pre>{text}</pre></div>
+    return <Streamdown mode={running?'streaming':'static'} isAnimating={running} parseIncompleteMarkdown={running}
+      plugins={plugins} components={components} remarkPlugins={remark} rehypePlugins={rehype}
+      skipHtml controls={false}>{text}</Streamdown>
+  }
+}
+
+function Reasoning({text,useDisclosure,t,active}) {
+  const {expanded,toggle} = useDisclosure()
+  return <div className="sdr-reason">
+    <button type="button" aria-expanded={expanded} onClick={()=>toggle()}>
+      <span aria-hidden="true">{expanded?'▾':'▸'} </span>{t(active?'thinking':'think')}
+    </button>
+    {expanded && <div>{text}</div>}
+  </div>
+}
+
+export function Assistant({node,groupPart,turnProcess,usePresentation,useDisclosure,openFile,cwd,loadImage,renderFactorySlot,useTheme,t}) {
+  const {status,blocks,step,finalNode} = node.data
+  const running = status==='running'
+  const keep = usePresentation(p=>p.foldedReplies==='all')
+  const hidden = turnProcess?.foldable && !turnProcess.open && (keep ? groupPart!=='reasoning' :
+    turnProcess.spec.answerStep===step && turnProcess.spec.inlineReasoning)
+  const rows = parts(blocks,groupPart,hidden)
+  const stopped = status==='interrupted' && (groupPart!=='reasoning' ||
+    !blocks.some(b=>b.kind!=='reasoning' && b.kind!=='tool-call'))
+  const rehype = useMemo(()=>[...Object.values(defaultRehypePlugins),[layout,{t}]],[t])
+  const {plugins} = useAddons()
+  const ctx = useMemo(()=>({cwd,openFile,running,t,plugins,useTheme}),[cwd,openFile,running,t,plugins,useTheme])
+  if (!rows.length && !stopped) return null
+  const select = status==='settled' && finalNode?.messageId!=null
+  function render({id,kind,text,images}) {
+    if (kind==='reasoning') return <Reasoning text={text} useDisclosure={useDisclosure} t={t}
+      active={running && id===blocks.length-1}/>
+    if (kind==='image') return renderFactorySlot('conversation.images.content',
+      {images,loadImage,align:'start'},{fallback:<span>{t('missing')}</span>})
+    if (kind!=='text') return <small>{t('unknown')}</small>
+    return <div className="sdr-prose" data-text-interaction-source={select?'':undefined}>
+      <Markdown key={String(running)} text={text} running={running} t={t} rehype={rehype} plugins={plugins}/>
+    </div>
+  }
+  return <Context.Provider value={ctx}>
+    <style href={ns+'-'+manifest.version} precedence={ns}>{css}</style>
+    <div className="sdr-message" data-streaming={running||undefined}>
+      {rows.map(row=><React.Fragment key={row.id}>{render(row)}</React.Fragment>)}
+      {stopped && <small className="sdr-muted">{t('stop')}</small>}
+    </div>
+  </Context.Provider>
+}
+
+export const inject = ['slots','locale']
+export function apply(ctx) {
+  ctx.locale.register(ns,messages)
+  const slot = {name:'conversation.chat.node',key:'assistant-step',priority:-1,locale:ns}
+  ctx.slots.inject(slot.name,()=>ctx.slots.register(slot,Assistant))
+  ctx.effect(watchFeatures)
+  const options = {name:'plugins.bundle.config',key:manifest.name,locale:ns}
+  ctx.slots.inject(options.name,()=>ctx.slots.register(options,Extensions))
+}

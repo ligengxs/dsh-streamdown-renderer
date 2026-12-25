@@ -1,0 +1,3 @@
+- insert:
+    - id: local-streamdown-renderer
+      name: '@local/dsh-streamdown-renderer'

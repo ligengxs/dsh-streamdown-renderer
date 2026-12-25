@@ -1,0 +1,68 @@
+.sdr-message {
+  --soft:var(--dsw-alias-label-secondary);
+  --edge:var(--dsw-alias-border-l1);
+  --fill:var(--dsw-alias-bg-layer-2);
+  --accent:var(--dsw-alias-link,var(--dsw-alias-brand-primary));
+  font:var(--dsw-font-markdown-base);
+  color:var(--dsw-alias-label-primary);
+  overflow-wrap:anywhere;
+  min-width:0;
+}
+
+/* One rhythm for settled paragraphs and Streamdown's incremental blocks. */
+.sdr-prose :where(h1,h2,h3,h4,h5,h6,p,blockquote,ul,ol,hr) {margin:0}
+.sdr-message>*+*, .sdr-prose>div>*+*, .sdr-prose :where(aside,details,blockquote)>*+* {margin-block-start:.8em}
+.sdr-prose :is(h1,h2,h3):not(:first-child) {margin-block-start:1.35em}
+.sdr-prose h1 {font:var(--dsw-font-markdown-h1)}
+.sdr-prose h2 {font:var(--dsw-font-markdown-h2)}
+.sdr-prose h3 {font:var(--dsw-font-markdown-h3)}
+.sdr-prose :is(h4,h5,h6) {font:var(--dsw-font-markdown-h4)}
+.sdr-prose strong {font-weight:600}
+.sdr-prose ul {list-style:disc}
+.sdr-prose ol {list-style:decimal}
+.sdr-prose :is(ol,ul) {padding-inline-start:1.5em}
+.sdr-prose li+li {margin-top:.32em}
+.sdr-prose li::marker {color:var(--soft)}
+.sdr-prose hr {border:0;border-block-start:1px solid var(--edge)}
+.sdr-prose blockquote,.sdr-reason>div {border-inline-start:2px solid var(--edge);padding-inline-start:1em;color:var(--soft)}
+.sdr-message :where(.sdr-file,.sdr-photo,.sdr-reason button,.sdr-bar button) {font:inherit;color:inherit;cursor:pointer;background:none;border:0;padding:0;text-align:inherit}
+.sdr-message :focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+.sdr-prose :is(.sdr-file,a) {color:var(--accent);text-decoration:underline;text-underline-offset:.2em}
+.sdr-muted,.sdr-reason,.sdr-bar,.sdr-gallery figcaption {color:var(--soft);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}
+.sdr-reason>div {white-space:pre-wrap;margin-top:.5em}
+
+.sdr-note {--tone:var(--accent);border-inline-start:3px solid var(--tone);background:color-mix(in srgb,var(--tone) 6%,transparent);padding:.75em 1em;border-radius:6px}
+.sdr-note[data-kind=tip] {--tone:var(--dsw-alias-state-success-primary)}
+.sdr-note[data-kind=warning] {--tone:var(--dsw-alias-state-warn-primary)}
+.sdr-note[data-kind=caution] {--tone:var(--dsw-alias-state-error-primary)}
+.sdr-note>:is(summary,strong) {font-weight:600;color:var(--tone)}
+.sdr-note summary {cursor:pointer;display:list-item}
+.sdr-prose .sdr-note>:nth-child(2) {margin-top:.3em}
+
+.sdr-gallery {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1em}
+.sdr-gallery figure {min-width:0;margin:0;text-align:center}
+.sdr-gallery figcaption {margin-top:.4em}
+.sdr-prose :is(.sdr-photo,img) {max-width:100%;vertical-align:middle}
+.sdr-prose img {height:auto;max-height:32rem;object-fit:contain;border-radius:8px}
+.sdr-gallery:has(figure+figure) :is(img,.sdr-pending) {width:100%;aspect-ratio:4/3;background:var(--fill)}
+.sdr-gallery .sdr-pending {display:grid;place-items:center;border-radius:8px;color:var(--soft)}
+.sdr-gallery .sdr-photo {width:100%;cursor:zoom-in;text-align:center}
+
+.sdr-table,.sdr-code {overflow:auto;border:1px solid var(--edge);border-radius:10px}
+.sdr-table table {width:100%;border-collapse:collapse;font:var(--dsw-font-markdown-table);font-variant-numeric:tabular-nums;overflow-wrap:normal}
+.sdr-table :is(th,td) {padding:.58em 1em;vertical-align:top;text-align:start}
+.sdr-table th {background:var(--fill);font:var(--dsw-font-markdown-table-head)}
+.sdr-table tr+tr,.sdr-table tbody,.sdr-code pre {border-top:1px solid var(--edge)}
+.sdr-table tbody tr:hover,.sdr-bar button:hover {background:var(--fill)}
+.sdr-prose :not(pre)>code {font:var(--dsw-font-markdown-code);padding:.08em .35em;border-radius:4px;background:var(--fill)}
+.sdr-code {background:var(--dsw-alias-markdown-code-block)}
+.sdr-bar {display:flex;align-items:center;justify-content:space-between;padding:.36em .85em}
+.sdr-bar button {padding:.18em .55em;border-radius:5px}
+.sdr-prose pre {margin:0;padding:1em;white-space:pre;overflow:auto;tab-size:4;font:var(--dsw-font-markdown-code-block)}
+.sdr-prose pre code {font:inherit}
+.sdr-code pre:focus-visible {outline-offset:-2px}
+.sdr-code :is(.hljs-keyword,.hljs-title,.hljs-attr) {color:var(--accent)}
+.sdr-code :is(.hljs-string,.hljs-number,.hljs-literal,.hljs-addition) {color:var(--dsw-alias-state-success-primary)}
+.sdr-code .hljs-deletion {color:var(--dsw-alias-state-error-primary)}
+.sdr-code .hljs-comment {color:var(--soft)}
+.sdr-prose .katex-display {display:block;overflow:auto;padding:.5em 0}
