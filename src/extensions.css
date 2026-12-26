@@ -3,7 +3,7 @@
 .sdr-options small {display:block;color:var(--dsw-alias-label-secondary);font-size:.9em}
 .sdr-options :is(.sdr-row,form) {display:flex;align-items:center;gap:.85em;padding-block:.8em}
 .sdr-options .sdr-row {border-bottom:1px solid var(--dsw-alias-border-l1)}
-.sdr-options :is(.sdr-row>div,label,input) {flex:1;min-width:0;overflow-wrap:anywhere}
+.sdr-options :where(.sdr-row>div,label,input) {flex:1;min-width:0;overflow-wrap:anywhere}
 .sdr-options label {display:flex;flex-wrap:wrap;align-items:center;gap:.65em}
 .sdr-options label input {min-width:min(12em,100%)}
 .sdr-options :is(input,button) {font:inherit;color:inherit;background:none;border:1px solid var(--dsw-alias-border-l2);border-radius:.5em;padding:.35em .75em}
@@ -14,5 +14,5 @@
 .sdr-options [role=switch]::before {content:"";width:18px;height:18px;border-radius:50%;background:var(--dsw-alias-bg-base)}
 .sdr-options :disabled {opacity:.5;cursor:default}
 .sdr-options :focus-visible {outline:2px solid var(--dsw-alias-brand-primary);outline-offset:3px}
-.sdr-options [role=alert] {color:var(--dsw-alias-state-error-primary)}
+.sdr-options [role=alert] {overflow-wrap:anywhere;color:var(--dsw-alias-state-error-primary)}
 @media (forced-colors:active) {.sdr-options [role=switch] {border:1px solid ButtonText}.sdr-options [role=switch]::before {background:ButtonText}}

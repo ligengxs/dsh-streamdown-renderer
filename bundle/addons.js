@@ -2,21 +2,23 @@ import {execFile} from 'node:child_process'
 import {mkdtemp,rename, readFile, readdir, rm, unlink, writeFile} from 'node:fs/promises'
 import {randomUUID} from 'node:crypto'
 import {tmpdir} from 'node:os'
-import {join,delimiter} from 'node:path'
+import {join,delimiter,resolve} from 'node:path'
 import {existsSync} from 'node:fs'
 import {promisify} from 'node:util'
 import {versions,validName} from './catalog.js'
 import spec from './package.json' with {type:'json'}
 
 const execute = promisify(execFile)
-const artifact = /^client\.addon-([a-z0-9_.-]+?)\.(\d+\.\d+\.\d+(?:-[\w.-]+)?)\.([a-f0-9]{32})\.js$/
+// SemVer cannot contain underscores. The old dot separator was ambiguous in package names.
+const artifact = /^client\.addon-([a-z0-9_.-]+)_(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)_[a-f0-9]{32}\.js$/
+const legacyArtifact = /^client\.addon-([a-z0-9_.-]+?)\.(\d+\.\d+\.\d+(?:-[\w.-]+)?)\.([a-f0-9]{32})\.js$/
 const registry = 'https://registry.npmjs.org/'
 
 // Only the compiled browser module survives installation. Never import npm code in the Host.
 export async function compileAddon(name, directory) {
   const {build} = await import('esbuild')
   const meta = JSON.parse(await readFile(join(directory,'node_modules',name,'package.json'),'utf8'))
-  const file = 'client.addon-'+name.slice(12)+'.'+meta.version+'.'+randomUUID().replaceAll('-','')+'.js'
+  const file = 'client.addon-'+name.slice(12)+'_'+meta.version+'_'+randomUUID().replaceAll('-','')+'.js'
   if (meta.name!==name || !artifact.test(file)) throw Error('invalid')
   const result = await build({
     absWorkingDir:directory, entryPoints:[name], bundle:true, write:false, minify:true,
@@ -52,12 +54,14 @@ export async function download(name) {
   }
 }
 
+// A route can be registered again while the previous instance is still downloading.
+const operations = globalThis[Symbol.for(spec.name+'/operations')] ??= new Map()
 export function manager(directory, install=download) {
-  let operation
+  const root = resolve(directory)
   async function list() {
     const rows = []
     for (const file of await readdir(directory)) {
-      const match = artifact.exec(file)
+      const match = artifact.exec(file) || legacyArtifact.exec(file)
       if (match) rows.push({name:'@streamdown/'+match[1],version:match[2],file})
     }
     return rows
@@ -69,7 +73,7 @@ export function manager(directory, install=download) {
     }
     if (peer?.principal.kind!=='owner') return send(403,'forbidden')
     if (req.method==='GET') {
-      const current = operation
+      const current = operations.get(root)
       try {return send(200,await list(),current)}
       catch {return send(500,'offline')}
     }
@@ -79,13 +83,13 @@ export function manager(directory, install=download) {
         !validName(name))
       return send(400,'invalid')
     if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site']!=='same-origin') return send(403,'forbidden')
-    if (operation) return send(409,'busy')
-    operation = {'X-Streamdown-Action':action,'X-Streamdown-Package':name}
+    if (operations.has(root)) return send(409,'busy')
+    operations.set(root,{'X-Streamdown-Action':action,'X-Streamdown-Package':name})
     try {
-      const row = (await list()).find(item=>item.name===name)
+      const installed = (await list()).filter(item=>item.name===name)
       if (action==='uninstall') {
-        if (row) await unlink(join(directory,row.file))
-      } else if (!row) {
+        for (const row of installed) await unlink(join(directory,row.file))
+      } else if (!installed.length) {
         const {file,source} = await install(name)
         const path = join(directory,file)
         const stage = path+'.tmp'
@@ -98,6 +102,6 @@ export function manager(directory, install=download) {
     } catch (err) {
       const missing = err.stderr?.includes('E404')
       send(500,missing?'notFound':err.errors || err.message==='unsupported'?'unsupported':action+'Failed')
-    } finally {operation=undefined}
+    } finally {operations.delete(root)}
   }
 }

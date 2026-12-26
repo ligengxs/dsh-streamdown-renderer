@@ -1,5 +1,5 @@
 import React, {useContext, useState, useEffect, useMemo} from 'react'
-import {Streamdown,defaultRemarkPlugins,defaultRehypePlugins} from 'streamdown/core'
+import {Streamdown,useIsCodeFenceIncomplete,defaultRemarkPlugins,defaultRehypePlugins} from 'streamdown/core'
 import hljs from 'highlight.js/lib/common'
 import {parts,fileTarget,mediaUrl,protectDrives} from './content.js'
 import {h} from 'hastscript'
@@ -16,20 +16,24 @@ const remark = [...Object.values(defaultRemarkPlugins),protectDrives]
 const messages = {
   zh:{
     options:'可选功能',scope:'安装和卸载由主机共享，启用状态仅保存在当前浏览器。请只安装可信包。',cjk:'中文排版',math:'数学公式',mermaid:'Mermaid 图表',temporary:'设置仅在当前页面生效。',
-    install:'安装',uninstall:'卸载',enable:'启用',custom:'自定义包',installing:'安装中…',uninstalling:'卸载中…',loadingList:'正在读取扩展…',refresh:'刷新',
+    install:'安装',uninstall:'卸载',enable:'启用',enabling:'正在启用…',disabling:'正在关闭…',custom:'自定义包',installing:'安装中…',uninstalling:'卸载中…',loadingList:'正在读取扩展…',restoring:'正在加载扩展…',refresh:'刷新',refreshing:'刷新中…',
     invalid:'请输入 @streamdown/ 下的有效包名。',duplicate:'已安装，请在上方管理。',forbidden:'仅主机所有者可管理扩展。',
     unsupported:'扩展与当前 Streamdown 不兼容。',notFound:'在 npm 上未找到此包。',busy:'其他安装正在进行，请稍后刷新。',
+    installUnconfirmed:'未确认安装结果，当前未安装。',uninstallUnconfirmed:'未确认卸载结果，当前仍已安装。',
     installFailed:'安装失败，请检查主机的网络、npm 和写入权限。',uninstallFailed:'卸载失败，请检查写入权限。',
-    offline:'无法获取扩展列表。',conflict:'请先关闭同类型的扩展。',loadFailed:'扩展加载失败，请重试。',
+    signIn:'请重新登录 DSH（401）。',noRoute:'扩展管理接口未找到（404），请重新加载主插件。',
+    reconnecting:'连接中断，正在重试…',offline:'无法获取扩展列表。',conflict:'请先关闭同类型的扩展。',loadFailed:'扩展加载失败，请重试。',
     loading:'正在绘制图表…',failed:'图表渲染失败，已显示源码。',source:'查看源码',
     note:'说明',tip:'提示',important:'重要',warning:'注意',caution:'警告',think:'思考过程',thinking:'正在思考',stop:'已停止',copy:'复制',copied:'已复制',fail:'复制失败',image:'查看图片',missing:'图片不可用',error:'排版失败，已显示原文',unknown:'暂不支持此内容'},
   en:{
     options:'Optional features',scope:'Installs are shared on this host. Switches apply to this browser. Use trusted packages only.',cjk:'CJK typography',math:'Math',mermaid:'Mermaid diagrams',temporary:'Settings apply to this page only.',
-    install:'Install',uninstall:'Uninstall',enable:'Enable',custom:'Custom package',installing:'Installing…',uninstalling:'Removing…',loadingList:'Loading extensions…',refresh:'Refresh',
+    install:'Install',uninstall:'Uninstall',enable:'Enable',enabling:'Enabling…',disabling:'Disabling…',custom:'Custom package',installing:'Installing…',uninstalling:'Removing…',loadingList:'Loading extensions…',restoring:'Loading extensions…',refresh:'Refresh',refreshing:'Refreshing…',
     invalid:'Enter a valid @streamdown/ package name.',duplicate:'Already installed. Manage it above.',forbidden:'Only the host owner can manage extensions.',
     unsupported:'Incompatible Streamdown extension.',notFound:'Package not found on npm.',busy:'Another installation is in progress. Refresh shortly.',
+    installUnconfirmed:'Install result unknown. Currently not installed.',uninstallUnconfirmed:'Removal result unknown. Currently installed.',
     installFailed:'Install failed. Check network, npm and write access on the host.',uninstallFailed:'Uninstall failed. Check write access.',
-    offline:'Could not load extensions.',conflict:'Disable the other provider first.',loadFailed:'Could not load extension. Try again.',
+    signIn:'Sign in to DSH again (401).',noRoute:'Extension endpoint not found (404). Reload the main plugin.',
+    reconnecting:'Connection interrupted. Retrying…',offline:'Could not load extensions.',conflict:'Disable the other provider first.',loadFailed:'Could not load extension. Try again.',
     loading:'Rendering diagram…',failed:'Unable to render the diagram. Showing source.',source:'View source',
     note:'Note',tip:'Tip',important:'Important',warning:'Warning',caution:'Caution',think:'Reasoning',thinking:'Thinking',stop:'Stopped',copy:'Copy',copied:'Copied',fail:'Copy failed',image:'View image',missing:'Image unavailable',error:'Formatting failed. Showing source.',unknown:'Unsupported content'}
 }
@@ -106,6 +110,7 @@ function Highlight({plugin,raw,lang,useTheme,children}) {
 function CodeBlock({node,children}) {
   const {running,t,plugins,useTheme} = useContext(Context)
   const {mermaid,code:highlighter,renderers} = plugins
+  const incomplete = useIsCodeFenceIncomplete()
   const [status,setStatus] = useState('copy')
   const [code] = node.children
   const raw = code?.children?.[0]?.value
@@ -122,8 +127,8 @@ function CodeBlock({node,children}) {
     catch {setStatus('fail')}
   }
   if (typeof raw!=='string') return <pre>{children}</pre>
-  const renderer = renderers?.find(r=>[r.language].flat().includes(lang))
-  if (renderer) return <renderer.component code={raw} language={lang} isIncomplete={running} meta={code.data?.meta}/>
+  const renderer = renderers?.find(r=>[r.language].flat().some(id=>id.toLowerCase()===lang.toLowerCase()))
+  if (renderer) return <renderer.component code={raw} language={lang} isIncomplete={incomplete} meta={code.properties?.metastring}/>
   const fallback = html ? <code dangerouslySetInnerHTML={{__html:html}}/> : <code>{raw}</code>
   const block = <div className="sdr-code">
     <div className="sdr-bar" data-text-interaction-exclude=""><span>{lang}</span>
@@ -133,7 +138,7 @@ function CodeBlock({node,children}) {
       ? <Highlight plugin={highlighter} raw={raw} lang={lang} useTheme={useTheme}>{fallback}</Highlight>
       : fallback}</pre>
   </div>
-  if (!mermaid || running || lang.toLowerCase()!=='mermaid') return block
+  if (!mermaid || running || lang.toLowerCase()!==(mermaid.language||'mermaid').toLowerCase()) return block
   return <Diagram mermaid={mermaid} source={raw} code={block} useTheme={useTheme} t={t}/>
 }
 
@@ -175,7 +180,7 @@ export function Assistant({node,groupPart,turnProcess,usePresentation,useDisclos
   const stopped = status==='interrupted' && (groupPart!=='reasoning' ||
     !blocks.some(b=>b.kind!=='reasoning' && b.kind!=='tool-call'))
   const rehype = useMemo(()=>[...Object.values(defaultRehypePlugins),[layout,{t}]],[t])
-  const {plugins} = useAddons()
+  const {plugins,active} = useAddons()
   const ctx = useMemo(()=>({cwd,openFile,running,t,plugins,useTheme}),[cwd,openFile,running,t,plugins,useTheme])
   if (!rows.length && !stopped) return null
   const select = status==='settled' && finalNode?.messageId!=null
@@ -186,7 +191,7 @@ export function Assistant({node,groupPart,turnProcess,usePresentation,useDisclos
       {images,loadImage,align:'start'},{fallback:<span>{t('missing')}</span>})
     if (kind!=='text') return <small>{t('unknown')}</small>
     return <div className="sdr-prose" data-text-interaction-source={select?'':undefined}>
-      <Markdown key={String(running)} text={text} running={running} t={t} rehype={rehype} plugins={plugins}/>
+      <Markdown key={JSON.stringify([running,active])} text={text} running={running} t={t} rehype={rehype} plugins={plugins}/>
     </div>
   }
   return <Context.Provider value={ctx}>
