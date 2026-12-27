@@ -56,22 +56,25 @@ export async function download(name) {
 
 // A route can be registered again while the previous instance is still downloading.
 const operations = globalThis[Symbol.for(spec.name+'/operations')] ??= new Map()
-export function manager(directory, install=download) {
+export function manager(directory, install=download, switches) {
   const root = resolve(directory)
   async function list() {
     const rows = []
+    const enabled = new Set(switches?.read())
     for (const file of await readdir(directory)) {
       const match = artifact.exec(file) || legacyArtifact.exec(file)
-      if (match) rows.push({name:'@streamdown/'+match[1],version:match[2],file})
+      if (match) rows.push({name:'@streamdown/'+match[1],version:match[2],file,enabled:enabled.has(file)})
     }
     return rows
   }
   return async function handle(req,res,peer) {
+    const owner = peer?.principal?.kind==='owner'
     function send(status,data,current) {
-      res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store',...current})
+      res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store',
+        'X-Streamdown-Access':owner?'write':'read',...current})
       res.end(JSON.stringify(data))
     }
-    if (peer?.principal.kind!=='owner') return send(403,'forbidden')
+    if (!peer?.principal || (!owner && req.method!=='GET')) return send(403,'forbidden')
     if (req.method==='GET') {
       const current = operations.get(root)
       try {return send(200,await list(),current)}
@@ -79,16 +82,31 @@ export function manager(directory, install=download) {
     }
     const action = req.headers['x-streamdown-action']
     const name = req.headers['x-streamdown-package']
-    if (req.method!=='POST' || !['install','uninstall'].includes(action) ||
-        !validName(name))
-      return send(400,'invalid')
+    const switching = action==='enable' || action==='disable'
+    if (req.method!=='POST' || !(switching || action==='install' || action==='uninstall') ||
+        !validName(name) || (switching && !req.headers['x-streamdown-file'])) return send(400,'invalid')
     if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site']!=='same-origin') return send(403,'forbidden')
     if (operations.has(root)) return send(409,'busy')
     operations.set(root,{'X-Streamdown-Action':action,'X-Streamdown-Package':name})
     try {
-      const installed = (await list()).filter(item=>item.name===name)
-      if (action==='uninstall') {
-        for (const row of installed) await unlink(join(directory,row.file))
+      const rows = await list()
+      const installed = rows.filter(row=>row.name===name)
+      if (switching || action==='uninstall') {
+        // A reinstalled package gets a new file. Stale windows must not enable its replacement.
+        const file = req.headers['x-streamdown-file']
+        if (switching && !installed.some(row=>row.file===file)) return send(409,'stale')
+        const selected = rows.filter(row=>row.enabled).map(row=>row.file)
+        const enabled = selected.filter(id=>!installed.some(row=>row.file===id))
+        if (action==='enable') {
+          if (selected.includes(file)) return send(200,rows)
+          if ((req.headers['x-streamdown-selection'] || '')!==selected.join(',')) return send(409,'stale')
+          enabled.push(file)
+        }
+        if (action==='enable' || enabled.length!==selected.length) {
+          try {await switches.save(enabled)}
+          catch {return send(500,'saveFailed')}
+        }
+        if (action==='uninstall') for (const row of installed) await unlink(join(directory,row.file))
       } else if (!installed.length) {
         const {file,source} = await install(name)
         const path = join(directory,file)
@@ -101,7 +119,7 @@ export function manager(directory, install=download) {
       send(200,await list())
     } catch (err) {
       const missing = err.stderr?.includes('E404')
-      send(500,missing?'notFound':err.errors || err.message==='unsupported'?'unsupported':action+'Failed')
+      send(500,switching?'saveFailed':missing?'notFound':err.errors || err.message==='unsupported'?'unsupported':action+'Failed')
     } finally {operations.delete(root)}
   }
 }

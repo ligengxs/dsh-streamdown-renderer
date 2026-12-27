@@ -15,10 +15,11 @@ const Context = React.createContext(null)
 const remark = [...Object.values(defaultRemarkPlugins),protectDrives]
 const messages = {
   zh:{
-    options:'可选功能',scope:'安装和卸载由主机共享，启用状态仅保存在当前浏览器。请只安装可信包。',cjk:'中文排版',math:'数学公式',mermaid:'Mermaid 图表',temporary:'设置仅在当前页面生效。',
+    options:'扩展',scope:'此设置对所有用户生效',saveFailed:'未能保存共享设置，请刷新后重试。',stale:'扩展已变更，请刷新后重试。',
+    add:'添加扩展',collapse:'收起',trust:'请只安装可信的扩展。',
     install:'安装',uninstall:'卸载',enable:'启用',enabling:'正在启用…',disabling:'正在关闭…',custom:'自定义包',installing:'安装中…',uninstalling:'卸载中…',loadingList:'正在读取扩展…',restoring:'正在加载扩展…',refresh:'刷新',refreshing:'刷新中…',
-    invalid:'请输入 @streamdown/ 下的有效包名。',duplicate:'已安装，请在上方管理。',forbidden:'仅主机所有者可管理扩展。',
-    unsupported:'扩展与当前 Streamdown 不兼容。',notFound:'在 npm 上未找到此包。',busy:'其他安装正在进行，请稍后刷新。',
+    invalid:'请输入 @streamdown/ 下的有效包名。',duplicate:'已安装，可在扩展列表中管理。',forbidden:'仅主机所有者可管理扩展。',
+    unsupported:'扩展与当前 Streamdown 不兼容。',notFound:'在 npm 上未找到此包。',busy:'其他操作正在进行，请稍后刷新。',
     installUnconfirmed:'未确认安装结果，当前未安装。',uninstallUnconfirmed:'未确认卸载结果，当前仍已安装。',
     installFailed:'安装失败，请检查主机的网络、npm 和写入权限。',uninstallFailed:'卸载失败，请检查写入权限。',
     signIn:'请重新登录 DSH（401）。',noRoute:'扩展管理接口未找到（404），请重新加载主插件。',
@@ -26,10 +27,11 @@ const messages = {
     loading:'正在绘制图表…',failed:'图表渲染失败，已显示源码。',source:'查看源码',
     note:'说明',tip:'提示',important:'重要',warning:'注意',caution:'警告',think:'思考过程',thinking:'正在思考',stop:'已停止',copy:'复制',copied:'已复制',fail:'复制失败',image:'查看图片',missing:'图片不可用',error:'排版失败，已显示原文',unknown:'暂不支持此内容'},
   en:{
-    options:'Optional features',scope:'Installs are shared on this host. Switches apply to this browser. Use trusted packages only.',cjk:'CJK typography',math:'Math',mermaid:'Mermaid diagrams',temporary:'Settings apply to this page only.',
+    options:'Extensions',scope:'Applies to all users',saveFailed:'Could not save shared settings. Refresh and try again.',stale:'Extensions changed. Refresh and try again.',
+    add:'Add extension',collapse:'Collapse',trust:'Only install extensions you trust.',
     install:'Install',uninstall:'Uninstall',enable:'Enable',enabling:'Enabling…',disabling:'Disabling…',custom:'Custom package',installing:'Installing…',uninstalling:'Removing…',loadingList:'Loading extensions…',restoring:'Loading extensions…',refresh:'Refresh',refreshing:'Refreshing…',
-    invalid:'Enter a valid @streamdown/ package name.',duplicate:'Already installed. Manage it above.',forbidden:'Only the host owner can manage extensions.',
-    unsupported:'Incompatible Streamdown extension.',notFound:'Package not found on npm.',busy:'Another installation is in progress. Refresh shortly.',
+    invalid:'Enter a valid @streamdown/ package name.',duplicate:'Already installed. Manage it in the extension list.',forbidden:'Only the host owner can manage extensions.',
+    unsupported:'Incompatible Streamdown extension.',notFound:'Package not found on npm.',busy:'Another change is in progress. Refresh shortly.',
     installUnconfirmed:'Install result unknown. Currently not installed.',uninstallUnconfirmed:'Removal result unknown. Currently installed.',
     installFailed:'Install failed. Check network, npm and write access on the host.',uninstallFailed:'Uninstall failed. Check write access.',
     signIn:'Sign in to DSH again (401).',noRoute:'Extension endpoint not found (404). Reload the main plugin.',
@@ -204,11 +206,11 @@ export function Assistant({node,groupPart,turnProcess,usePresentation,useDisclos
 }
 
 export const inject = ['slots','locale']
-export function apply(ctx) {
+export function apply(ctx,config={}) {
   ctx.locale.register(ns,messages)
   const slot = {name:'conversation.chat.node',key:'assistant-step',priority:-1,locale:ns}
   ctx.slots.inject(slot.name,()=>ctx.slots.register(slot,Assistant))
-  ctx.effect(watchFeatures)
-  const options = {name:'plugins.bundle.config',key:manifest.name,locale:ns}
+  ctx.effect(()=>watchFeatures(config.enabled))
+  const options = {name:'plugins.bundle.config',key:manifest.name,locale:ns,registrant:ns+'/extensions'}
   ctx.slots.inject(options.name,()=>ctx.slots.register(options,Extensions))
 }

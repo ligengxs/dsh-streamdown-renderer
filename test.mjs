@@ -7,13 +7,16 @@ import {createElement,memo,forwardRef} from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
 import {fileTarget,mediaUrl,parts,visibleReasoning} from './src/content.js'
 import spec from './bundle/package.json' with {type:'json'}
+import zh from './bundle/locale/zh.json' with {type:'json'}
+import en from './bundle/locale/en.json' with {type:'json'}
 
-let entry, View, messages, settings, Options
+let entry, View, locales, settings, Options
 const compiled = await build({stdin:{contents:"export * from './src/client.jsx'; export * from './src/addons.js'",resolveDir:process.cwd()},bundle:true,format:'esm',platform:'node',
   packages:'external',loader:{'.css':'text'},write:false})
 import {manager,compileAddon} from './bundle/addons.js'
 import {apply as register} from './bundle/index.js'
-import {mkdir,mkdtemp,rm,writeFile,unlink,readdir} from 'node:fs/promises'
+import {mkdir,mkdtemp,rm,writeFile,unlink,readdir,copyFile} from 'node:fs/promises'
+import {pathToFileURL} from 'node:url'
 await mkdir('.tmp',{recursive:true})
 const file = './.tmp/test-'+process.pid+'.mjs'
 await writeFile(file,compiled.outputFiles[0].text,{flag:'wx'})
@@ -21,13 +24,14 @@ let client
 try {client = await import(file)} finally {await unlink(file)}
 const ctx = {
  effect(){},
- locale:{register(ns,m){if (ns==='local-streamdown') messages=m.zh}},
+ locale:{register(ns,m){if (ns==='local-streamdown') locales=m}},
  slots:{inject(key,fn){fn()},register(options,component){
    if (options.name==='plugins.bundle.config') {settings=options;Options=component}
    else {entry=options;View=component}
  }}
 }
 client.apply(ctx)
+const messages = locales.zh
 const text = text=>({kind:'text',text})
 function render(blocks,status='settled',groupPart) {
  return renderToStaticMarkup(createElement(View,{
@@ -44,32 +48,84 @@ test('factory and registration',()=>{
  assert.ok(entry.priority<0)
  assert.equal(settings.key,spec.name)
 })
-const options = ()=>renderToStaticMarkup(createElement(Options,{t:key=>messages[key]}))
+const options = (labels=messages)=>renderToStaticMarkup(createElement(Options,{t:key=>labels[key]}))
+test('the package owns the introduction in both languages',()=>{
+ for (const [lang,{meta}] of Object.entries({zh,en})) {
+   const labels = locales[lang]
+   const html = options(labels)
+   assert.ok(meta.description?.trim())
+   assert.ok(!html.includes(meta.description))
+   const text = html.replace(/<style[^>]*>.*?<\/style>|<[^>]+>/gs,'')
+   assert.ok(text.startsWith(labels.options))
+ }
+})
 const rows = client.recommended.map(name=>({name,version:'1.0.0',file:name+'.js'}))
-const source = {request:async()=>({rows}),load:row=>import(row.name)}
+function inventory(list) {
+ const enabled = new Set()
+ return async (action,name,file,selected)=>{
+   const rows = list()
+   if (action==='enable') {
+     const current = rows.filter(row=>enabled.has(row.file)).map(row=>row.file)
+     if (current.join()!==selected.join()) throw Error('stale')
+     enabled.add(file)
+   }
+   if (action==='disable') enabled.delete(file)
+   return {rows:rows.map(row=>({...row,enabled:enabled.has(row.file)}))}
+ }
+}
+const source = {request:inventory(()=>rows),load:row=>import(row.name)}
 const toggle = id=>client.change('toggle','@streamdown/'+id,source)
+function assertExtensionRows(html,names,installed=[]) {
+ const items = [...html.matchAll(/<li>(.*?)<\/li>/gs)].map(match=>match[1])
+ assert.equal(items.length,names.length)
+ for (const [i,pkg] of names.entries()) {
+   const item = items[i]
+   const present = installed.includes(pkg)
+   assert.equal(item.split('<button')[0].replace(/<[^>]+>/g,'').trim(),pkg)
+   assert.equal(item.match(/<button /g).length,2)
+   assert.ok(item.includes('aria-label="'+(present?'卸载':'安装')+' '+pkg+'"'))
+   const toggle = item.match(/<button [^>]*role="switch"[^>]*>/)?.[0]
+   assert.ok(toggle?.includes('aria-label="启用 '+pkg+'"'))
+   assert.equal(toggle.includes('disabled=""'),!present)
+ }
+}
 test('reserved rows, custom install, independent switches and removal',async()=>{
  let installed = []
  const code = {type:'code-highlighter',highlight(){},supportsLanguage(){},getThemes(){}}
- const api = {request:async()=>({rows:installed}),load:async()=>({code})}
+ const api = {request:inventory(()=>installed),load:async()=>({code})}
  await client.change(undefined,undefined,api)
  const html = options()
- assert.equal(html.match(/role="switch"/g)?.length,3)
- for(const word of ['中文排版','数学公式','Mermaid 图表','自定义包']) assert.ok(html.includes(word))
+ assertExtensionRows(html,client.recommended)
+ assert.doesNotMatch(html,/aria-checked="true"/)
+ assert.doesNotMatch(html,/<form|<details|aria-label="卸载/)
+ assert.match(html,/aria-expanded="false"[^>]*>[^]*?添加扩展/)
  assert.deepEqual(client.inject,['slots','locale'])
  const name = '@streamdown/code'
  installed = [{name,file:'code.js',version:'2.0.2'}]
  await client.change('install',name,api)
+ assert.equal(options().match(/<li>/g).length,4)
  assert.equal(options().match(/role="switch"/g).length,4)
+ assert.match(options(),/title="@streamdown\/code · v2\.0\.2"/)
+ assert.match(options(),/aria-label="卸载 @streamdown\/code"/)
+ assert.match(options(),/aria-checked="false" aria-label="启用 @streamdown\/code"/)
  assert.doesNotMatch(options(),/aria-checked="true"/)
  await client.change('toggle',name,api)
- assert.match(options(),/aria-checked="true"/)
+ assert.match(options(),/aria-checked="true" aria-label="启用 @streamdown\/code"/)
  await client.change('toggle',name,api)
  assert.match(options(),/卸载 @streamdown\/code/)
  assert.doesNotMatch(options(),/aria-checked="true"/)
  installed = []
  await client.change('uninstall',name,api)
- assert.equal(options().match(/role="switch"/g).length,3)
+ assert.equal(options().match(/<li>/g).length,3)
+ assert.equal(options().match(/role="switch" aria-checked="false" disabled=""/g).length,3)
+})
+test('recommended and custom extensions keep their names, order and actions in a mixed list',async()=>{
+ const longName = '@streamdown/'+'a'.repeat(80)
+ const installed = [longName,'@streamdown/math','@streamdown/code']
+ const rows = installed.map(name=>({name,file:name+'.js'}))
+ await client.change('refresh',undefined,{request:async()=>({rows})})
+ assertExtensionRows(options(),[...client.recommended,longName,'@streamdown/code'],installed)
+ await client.change('refresh',undefined,{request:async()=>({rows:[]})})
 })
 test('a fresh panel keeps the pending custom row without its input value',async()=>{
  const name = '@streamdown/code'
@@ -79,8 +135,8 @@ test('a fresh panel keeps the pending custom row without its input value',async(
  assert.equal(await client.change(undefined,undefined,api),false)
  for (let i=0;i<2;i++) {
    const panel = options()
-   assert.match(panel,/安装中… @streamdown\/code/)
-   assert.equal(panel.match(/role="switch"/g).length,4)
+   assert.match(panel,/<progress aria-label="安装中… @streamdown\/code"/)
+   assert.equal(panel.match(/<li>/g).length,4)
  }
  job.resolve({rows:[{name,file:'code.js',version:'2.0.2'}]})
  await pending
@@ -106,7 +162,7 @@ test('a returning client recovers progress from the host until completion',async
  const install = call('POST')
  await client.change(undefined,undefined,api)
  assert.match(options(),/安装中… @streamdown\/math/)
- assert.equal(options().match(/role="switch"/g).length,3)
+ assert.equal(options().match(/<li>/g).length,3)
  await client.change(undefined,undefined,api)
  assert.match(options(),/安装中… @streamdown\/math/)
  await client.change(undefined,undefined,{request:async()=>{throw Error('network')}})
@@ -131,7 +187,7 @@ test('a failed installation after reload releases the controls and reports failu
  assert.match(panel,/未确认安装结果/)
  assert.doesNotMatch(panel,/安装中/)
  assert.match(panel,/aria-busy="false"/)
- assert.equal(panel.match(/role="switch"/g).length,3)
+ assert.equal(panel.match(/<li>/g).length,3)
 })
 test('polling backs off to manual refresh after repeated connection failures',async()=>{
  const remote = {pending:'install',target:'@streamdown/code'}
@@ -175,7 +231,7 @@ test('host progress is visible while a previously enabled extension is still loa
  const gate = Promise.withResolvers()
  const start = Promise.withResolvers()
  const remote = {pending:'install',target:'@streamdown/slow'}
- const api = {request:async()=>({rows:rows.slice(0,1),remote}),load:async row=>{
+ const api = {request:async()=>({rows:[{...rows[0],enabled:true}],remote}),load:async row=>{
    start.resolve()
    await gate.promise
    return import(row.name)
@@ -245,36 +301,31 @@ test('a failed POST remains visible on return until explicitly refreshed',async(
  await client.change('refresh',undefined,api)
  assert.doesNotMatch(options(),/未找到此包/)
 })
-test('reload before POST registration follows empty, running and completed host responses',async t=>{
- const storage = new Map()
- const original = Object.getOwnPropertyDescriptor(globalThis,'sessionStorage')
- Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{
-   setItem:(key,value)=>storage.set(key,value),getItem:key=>storage.get(key)??null,removeItem:key=>storage.delete(key)
- }})
- t.after(()=>{
-   if (original) Object.defineProperty(globalThis,'sessionStorage',original)
-   else delete globalThis.sessionStorage
- })
+test('clients use the host after reload without touching browser storage',async t=>{
+ let reads = 0
+ for (const key of ['localStorage','sessionStorage']) {
+   const old = Object.getOwnPropertyDescriptor(globalThis,key)
+   Object.defineProperty(globalThis,key,{configurable:true,get(){reads++;throw Error('storage unavailable')}})
+   t.after(()=>{if(old) Object.defineProperty(globalThis,key,old);else delete globalThis[key]})
+ }
  const before = await import('./src/addons.js?before')
  const after = await import('./src/addons.js?after')
- const job = Promise.withResolvers()
- const started = before.change('install','@streamdown/code',{request:()=>job.promise})
- const api = {request:async()=>({rows:[]})}
- await after.change(undefined,undefined,api)
- const status = ()=>renderToStaticMarkup(createElement(()=>{
-   const state = after.useAddons()
-   return state.error || state.pending || state.rows[0]?.name
- }))
- assert.equal(status(),'install')
  const target = '@streamdown/code'
+ const job = Promise.withResolvers()
+ const started = before.change('install',target,{request:()=>job.promise})
+ const result = {rows:[{name:target,file:'x.js',enabled:false}]}
  await after.change(undefined,undefined,{request:async()=>({rows:[],remote:{pending:'install',target}})})
- assert.equal(status(),'install')
- const result = {rows:[{name:target,file:'x.js'}]}
+ assert.equal(clientState(after).pending,'install')
  job.resolve(result)
  await started
  await after.change(undefined,undefined,{request:async()=>result})
- assert.equal(status(),target)
- assert.equal(storage.size,0)
+ assert.equal(clientState(after).rows[0].name,target)
+ await after.change('refresh',undefined,source)
+ await after.change('toggle',rows[0].name,source)
+ await before.change(undefined,undefined,source)
+ assert.deepEqual(clientState(before).active,[rows[0].file])
+ await before.change('toggle',rows[0].name,source)
+ assert.equal(reads,0)
 })
 test('rapid focus checks do not shorten the confirmation window after a dropped POST',async t=>{
  t.mock.timers.enable({apis:['Date'],now:10000})
@@ -298,28 +349,24 @@ test('rapid focus checks do not shorten the confirmation window after a dropped 
  assert.match(options(),/@streamdown\/unconfirmed · 未确认安装结果/)
  await client.change('refresh',undefined,empty)
 })
-test('a slow retry after a disconnected reload keeps the recovered progress',async()=>{
- const original = Object.getOwnPropertyDescriptor(globalThis,'sessionStorage')
+function clientState(app) {
+ let result
+ renderToStaticMarkup(createElement(()=>{result=app.useAddons();return null}))
+ return result
+}
+test('a slow retry after a disconnect keeps the host-reported progress',async()=>{
  const target = '@streamdown/retry'
- Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{
-   getItem:()=>JSON.stringify([{target,pending:'install'}])
- }})
- try {
-   const app = await import('./src/addons.js?retry')
-   await app.change(undefined,undefined,{request:async()=>{throw Error('offline')}})
-   const gate = Promise.withResolvers()
-   const waiting = app.change(undefined,undefined,{request:()=>gate.promise})
-   const status = renderToStaticMarkup(createElement(()=>{
-     const {pending,target,error} = app.useAddons()
-     return [pending,target,error].join(' ')
-   }))
-   gate.resolve({rows:[]})
-   await waiting
-   assert.equal(status,'install @streamdown/retry reconnecting')
- } finally {
-   if (original) Object.defineProperty(globalThis,'sessionStorage',original)
-   else delete globalThis.sessionStorage
- }
+ const app = await import('./src/addons.js?retry')
+ await app.change(undefined,undefined,{request:async()=>({rows:[],remote:{pending:'install',target}})})
+ await app.change(undefined,undefined,{request:async()=>{throw Error('offline')}})
+ const gate = Promise.withResolvers()
+ const waiting = app.change(undefined,undefined,{request:()=>gate.promise})
+ const status = clientState(app)
+ gate.resolve({rows:[]})
+ await waiting
+ assert.equal(status.pending,'install')
+ assert.equal(status.target,target)
+ assert.equal(status.error,'reconnecting')
 })
 test('activating a stalled extension shows progress and eventually releases controls',async t=>{
  const name = '@streamdown/stalled'
@@ -331,85 +378,56 @@ test('activating a stalled extension shows progress and eventually releases cont
  t.mock.timers.tick(16000)
  await toggle
  assert.match(panel,/正在启用/)
+ assert.match(panel,/role="switch" aria-checked="false" aria-disabled="true"/)
  assert.match(options(),/扩展加载失败/)
  assert.match(options(),/aria-busy="false"/)
 })
-test('temporary preferences remain visible alongside package errors',async t=>{
- const original = Object.getOwnPropertyDescriptor(globalThis,'localStorage')
- Object.defineProperty(globalThis,'localStorage',{configurable:true,get(){throw Error('storage disabled')}})
- t.after(()=>{
-   if (original) Object.defineProperty(globalThis,'localStorage',original)
-   else delete globalThis.localStorage
- })
+test('a rejected host change never enables a renderer locally',async()=>{
  await client.change('refresh',undefined,source)
- await client.change('install','@streamdown/missing',{request:async()=>{throw Error('notFound')}})
- await toggle('cjk')
- await client.change(undefined,undefined,source)
- assert.match(options(),/未找到此包/)
- assert.match(options(),/设置仅在当前页面生效/)
- await toggle('cjk')
+ const api = {...source,request:async()=>{throw Error('saveFailed')}}
+ assert.equal(await client.change('toggle',rows[0].name,api),false)
+ assert.match(options(),/未能保存共享设置/)
+ assert.deepEqual(clientState(client).selected,[])
+ assert.deepEqual(clientState(client).active,[])
  await client.change('refresh',undefined,source)
 })
-test('activation recovery cannot be superseded by an install or leave a stale switch',async t=>{
- const original = Object.getOwnPropertyDescriptor(globalThis,'localStorage')
- let saved = '[]'
- Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>saved}})
- t.after(()=>{
-   if (original) Object.defineProperty(globalThis,'localStorage',original)
-   else delete globalThis.localStorage
- })
+test('the latest host selection supersedes slow activation, not a concurrent install',async()=>{
  const app = await import('./src/addons.js?restoring')
- const state = ()=>renderToStaticMarkup(createElement(()=>{
-   const {selected,active} = app.useAddons()
-   return selected.length+'-'+active.length
- }))
- await app.change(undefined,undefined,source)
  for (const revoke of [true,false]) {
    const gate = Promise.withResolvers()
    const started = Promise.withResolvers()
-   saved = JSON.stringify([rows[0].file])
-   const reading = app.change(undefined,undefined,{...source,load:async row=>{
-     started.resolve()
-     await gate.promise
-     return import(row.name)
-   }})
+   const reading = app.change(undefined,undefined,{
+     request:async()=>({rows:[{...rows[0],enabled:true}]}),
+     load:async row=>{started.resolve();await gate.promise;return import(row.name)}
+   })
    await started.promise
    let attempted = false
-   if (revoke) {
-     saved = '[]'
-     await app.change(undefined,undefined,source)
-   } else {
-     await app.change('install','@streamdown/missing',{request:async()=>{attempted=true;throw Error('notFound')}})
-   }
+   if (revoke) await app.change(undefined,undefined,source)
+   else await app.change('install','@streamdown/missing',{request:async()=>{attempted=true}})
    gate.resolve()
    await reading
    assert.equal(attempted,false)
-   assert.equal(state(),revoke?'0-0':'1-1')
+   assert.deepEqual(clientState(app).active,revoke?[]:[rows[0].file])
+   assert.deepEqual(clientState(app).selected,clientState(app).active)
  }
 })
-test('slow activation preserves a concurrent switch from another tab',async t=>{
- const original = Object.getOwnPropertyDescriptor(globalThis,'localStorage')
- let saved = '[]'
- Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
-   getItem:()=>saved,setItem:(_,value)=>{saved=value}
- }})
- t.after(()=>{
-   if (original) Object.defineProperty(globalThis,'localStorage',original)
-   else delete globalThis.localStorage
- })
+test('two clients enabling different packages reconcile a stale snapshot',async()=>{
  const a = await import('./src/addons.js?tabA')
  const b = await import('./src/addons.js?tabB')
- await a.change(undefined,undefined,source)
- await b.change(undefined,undefined,source)
+ const api = {...source,request:inventory(()=>rows)}
+ await a.change(undefined,undefined,api)
+ await b.change(undefined,undefined,api)
  const gate = Promise.withResolvers()
- const first = a.change('toggle','@streamdown/cjk',{load:async row=>{
+ const first = a.change('toggle',rows[0].name,{...api,load:async row=>{
    await gate.promise
    return import(row.name)
  }})
- await b.change('toggle','@streamdown/math',source)
+ await b.change('toggle',rows[1].name,api)
  gate.resolve()
- await first
- assert.deepEqual(JSON.parse(saved).sort(),['@streamdown/cjk.js','@streamdown/math.js'])
+ assert.equal(await first,true)
+ await b.change(undefined,undefined,api)
+ assert.deepEqual(clientState(a).active,[rows[0].file,rows[1].file])
+ assert.deepEqual(clientState(b).active,clientState(a).active)
 })
 test('host-reported failures stay distinct from inferred status after another user changes a package',async()=>{
  const target = '@streamdown/math'
@@ -423,23 +441,23 @@ test('host-reported failures stay distinct from inferred status after another us
  assert.match(options(),/卸载失败/)
  await client.change('refresh',undefined,source)
 })
-test('offline users can switch off local renderers without clearing host errors',async()=>{
+test('offline clients cannot apply a private switch change',async()=>{
  await client.change('refresh',undefined,source)
  await toggle('cjk')
  await client.change(undefined,undefined,{request:async()=>{throw Error('offline')}})
  const panel = options()
- assert.match(panel,/aria-checked="true" aria-label="启用 @streamdown\/cjk"/)
+ assert.match(panel,/aria-checked="true" disabled="" aria-label="启用 @streamdown\/cjk"/)
  assert.match(panel,/disabled="" aria-label="卸载 @streamdown\/cjk"/)
  assert.match(panel,/aria-checked="false" disabled="" aria-label="启用 @streamdown\/math"/)
- await toggle('cjk')
- assert.doesNotMatch(options(),/aria-checked="true"/)
+ assert.equal(await toggle('cjk'),false)
  assert.match(options(),/无法获取扩展列表/)
  await client.change('refresh',undefined,source)
- assert.doesNotMatch(options(),/无法获取扩展列表/)
+ assert.deepEqual(clientState(client).active,[rows[0].file])
+ await toggle('cjk')
 })
 test('an unrelated install or toggle does not forget a temporarily unavailable addon',async()=>{
  const name = '@streamdown/cjk'
- const api = {request:async()=>({rows}),load:async row=>{
+ const api = {...source,load:async row=>{
    if (row.name===name) throw Error('unavailable')
    return import(row.name)
  }}
@@ -452,39 +470,21 @@ test('an unrelated install or toggle does not forget a temporarily unavailable a
  await toggle('cjk')
  await toggle('math')
 })
-test('a restored provider cannot displace its replacement and failed choices can be switched off',async()=>{
- const providers = ['old','new'].map(file=>({name:'@streamdown/'+file,file}))
- let unavailable = false
- const api = {request:async()=>({rows:providers}),load:async row=>{
-   if (unavailable && row.file==='old') throw Error('offline')
-   return {cjk:{type:'cjk',remarkPlugins:[]}}
- }}
- const refresh = ()=>client.change(undefined,undefined,api)
- const flip = index=>client.change('toggle',providers[index].name,api)
- const checked = file=>options().includes('aria-checked="true" aria-label="启用 @streamdown/'+file+'"')
- await refresh()
- await flip(0)
- unavailable = true
- await client.change('install','@streamdown/new',api)
+test('a client load failure does not overwrite shared choices and can still be disabled',async()=>{
+ const api = {request:inventory(()=>rows),load:source.load}
+ await client.change('refresh',undefined,api)
+ await client.change('toggle',rows[0].name,api)
+ await client.change('refresh',undefined,{...api,load:async()=>{throw Error('offline')}})
  assert.match(options(),/扩展加载失败/)
- assert.ok(checked('old'))
- await flip(0)
- assert.ok(!checked('old'))
- unavailable = false
- await flip(0)
- unavailable = true
- await refresh()
- await flip(1)
- assert.ok(checked('new'))
- unavailable = false
- await refresh()
- assert.ok(checked('new') && !checked('old'))
- await flip(1)
- assert.ok(!checked('old') && !checked('new'))
+ assert.deepEqual(clientState(client).selected,[rows[0].file])
+ assert.deepEqual(clientState(client).active,[])
+ await client.change('toggle',rows[0].name,api)
+ await client.change('refresh',undefined,api)
+ assert.deepEqual(clientState(client).selected,[])
 })
 test('overlapping renderer languages keep the first provider before and after refresh',async()=>{
  const rows = ['first','second'].map(file=>({name:'@streamdown/'+file,file}))
- const api = {request:async()=>({rows}),load:async({file})=>({
+ const api = {request:inventory(()=>rows),load:async({file})=>({
    language:file==='first'?['alpha','demo']:['DEMO','beta'],
    component:()=>createElement('b',null,file)
  })}
@@ -503,7 +503,7 @@ test('overlapping renderer languages keep the first provider before and after re
 test('a custom diagram only intercepts its declared language',async()=>{
  const name = '@streamdown/graph'
  const diagram = {type:'diagram',language:'graph',getMermaid(){}}
- const api = {request:async()=>({rows:[{name,file:'graph.js'}]}),load:async()=>({diagram})}
+ const api = {request:inventory(()=>[{name,file:'graph.js'}]),load:async()=>({diagram})}
  await client.change('install',name,api)
  await client.change('toggle',name,api)
  const block = lang=>text('~~~'+lang+'\nA --> B\n~~~')
@@ -515,7 +515,7 @@ test('React memo and forwardRef renderers can be enabled',async()=>{
  const name = '@streamdown/wrapped'
  const show = ({code})=>createElement('b',null,code.trim())
  for (const component of [memo(show),forwardRef((props,ref)=>show(props))]) {
-   const api = {request:async()=>({rows:[{name,file:'wrapped.js'}]}),load:async()=>({language:'demo',component})}
+   const api = {request:inventory(()=>[{name,file:'wrapped.js'}]),load:async()=>({language:'demo',component})}
    await client.change('install',name,api)
    await client.change('toggle',name,api)
    assert.match(render([text('~~~demo\nwrapped\n~~~')]),/<b>wrapped<\/b>/)
@@ -525,7 +525,7 @@ test('React memo and forwardRef renderers can be enabled',async()=>{
 test('custom renderer sees each fence completion and metadata independently',async()=>{
  const name = '@streamdown/demo'
  const renderer = {language:'demo',component:({meta,isIncomplete})=>createElement('span',null,meta+'-'+isIncomplete)}
- const api = {request:async()=>({rows:[{name,file:'demo.js'}]}),load:async()=>({renderer})}
+ const api = {request:inventory(()=>[{name,file:'demo.js'}]),load:async()=>({renderer})}
  await client.change('install',name,api)
  await client.change('toggle',name,api)
  const html = render([text('~~~demo title=first\na\n~~~\n\n~~~demo title=second\nb')],'running')
@@ -536,7 +536,7 @@ test('custom renderer sees each fence completion and metadata independently',asy
 test('disabling a throwing renderer restores standard code rendering',async()=>{
  const name = '@streamdown/throwing'
  const renderer = {language:'bad',component:()=>{throw Error('broken renderer')}}
- const api = {request:async()=>({rows:[{name,file:'bad.js'}]}),load:async()=>({renderer})}
+ const api = {request:inventory(()=>[{name,file:'bad.js'}]),load:async()=>({renderer})}
  const sample = [text('~~~bad\ntest\n~~~')]
  await client.change('install',name,api)
  await client.change('toggle',name,api)
@@ -603,7 +603,143 @@ test('another provider cannot silently replace a slot and broken modules stay of
  assert.deepEqual(state.failed.map(f=>f.reason),['conflict','loadFailed','unsupported'])
  assert.equal(state.plugins.cjk,cjk)
 })
-test('host registers an authenticated route and only accepts owner requests for scoped npm names',async t=>{
+function setupClient(t) {
+ const view = {}
+ const original = {window:globalThis.window,document:globalThis.document}
+ globalThis.window = new EventTarget()
+ globalThis.document = {baseURI:'https://example.test/',hidden:false}
+ t.after(()=>{
+   view.stop?.()
+   for (const [key,value] of Object.entries(original)) {
+     if (value===undefined) delete globalThis[key]
+     else globalThis[key]=value
+   }
+ })
+ return view
+}
+test('read-only clients catch up without storage, overlapping reads or background polling',async t=>{
+ const app = await import('./src/addons.js?viewer')
+ const row = rows[2]
+ const gate = Promise.withResolvers()
+ let calls = 0
+ const view = setupClient(t)
+ t.mock.timers.enable({apis:['setTimeout']})
+ t.mock.method(globalThis,'fetch',async()=>{
+   if (++calls===2) await gate.promise
+   return Response.json([{...row,enabled:calls>1}],{headers:{'X-Streamdown-Access':'read'}})
+ })
+ const flush = ()=>new Promise(done=>setImmediate(done))
+ view.stop = app.watchFeatures()
+ await flush()
+ assert.equal(clientState(app).readOnly,true)
+ assert.deepEqual(clientState(app).active,[])
+ document.hidden = true
+ t.mock.timers.tick(5000)
+ assert.equal(calls,1)
+ document.hidden = false
+ t.mock.timers.tick(5000)
+ t.mock.timers.tick(10000)
+ assert.equal(calls,2)
+ gate.resolve()
+ await flush()
+ assert.deepEqual(clientState(app).active,[row.file])
+ view.stop()
+ view.stop = undefined
+ t.mock.timers.tick(5000)
+ assert.equal(calls,2)
+})
+test('shared extension settings survive host reactivation and reach other clients',async t=>{
+ const dir = await mkdtemp(resolve('.tmp/shared-'))
+ t.after(()=>rm(dir,{recursive:true,force:true}))
+ for (const file of ['index.js','addons.js','catalog.js','package.json'])
+   await copyFile(resolve('bundle',file),dir+'/'+file)
+ const host = await import(pathToFileURL(dir+'/index.js').href)
+ const file = 'client.addon-mermaid_2.0.0_'+'a'.repeat(32)+'.js'
+ const name = '@streamdown/mermaid'
+ await writeFile(dir+'/'+file,'')
+ let saved = {unrelated:17}
+ let writable = true
+ let handler
+ let notify
+ let pushed
+ const entry = {}
+ function mount() {
+   const config = host.Config(saved)
+   const editor = {async edit(target,update) {
+     assert.equal(target,entry)
+     saved = update(saved)
+     config.enabled = host.Config(saved).enabled
+     pushed = notify?.()
+   }}
+   host.apply({
+     fiber:{entry},get:key=>key==='configEditor' && writable ? editor : undefined,
+     inject(keys,fn){fn({effect:fn=>fn(),webServer:{register:route=>{handler=route.handler}}})}
+   },config)
+ }
+ mount()
+ async function api(headers={},kind='owner',method='POST') {
+   let status,meta,body
+   await handler({headers,method},{writeHead(code,values){status=code;meta=values},end(data){body=data}},
+     kind?{principal:{kind}}:undefined)
+   return new Response(body,{status,headers:meta})
+ }
+ const headers = {'x-streamdown-action':'enable','x-streamdown-package':name,'x-streamdown-file':file}
+ assert.equal((await api({},null,'GET')).status,403)
+ assert.equal((await api(headers,'guest')).status,403)
+ assert.equal((await api({...headers,'sec-fetch-site':'cross-site'})).status,403)
+ assert.equal((await api({...headers,'x-streamdown-file':'stale.js'})).status,409)
+ assert.equal((await api({...headers,'x-streamdown-selection':'another.js'})).status,409)
+ assert.equal(saved.enabled,undefined)
+ const view = setupClient(t)
+ t.mock.method(globalThis,'fetch',async (url,options)=>{
+   assert.equal(url.pathname,'/api/local-streamdown/addons')
+   return api(Object.fromEntries(new Headers(options.headers)),'owner',options.method||'GET')
+ })
+ const a = await import('./src/addons.js?owner')
+ const b = await import('./src/addons.js?window')
+ view.stop = b.watchFeatures({subscribe(fn){notify=fn;return ()=>{notify=undefined}}})
+ await a.change()
+ await b.change()
+ assert.equal(clientState(a).rows[0].enabled,false)
+ writable = false
+ assert.equal(await a.change('toggle',name),false)
+ assert.equal(clientState(a).error,'saveFailed')
+ assert.equal(saved.enabled,undefined)
+ writable = true
+ assert.equal(await a.change('toggle',name),true)
+ await pushed
+ assert.deepEqual(saved,{unrelated:17,enabled:[file]})
+ assert.deepEqual(clientState(b).active,[file])
+ mount()
+ const viewer = await client.decodeList(await api({},'guest','GET'))
+ assert.equal(viewer.readOnly,true)
+ assert.equal(viewer.rows[0].enabled,true)
+ await client.change('refresh',undefined,{request:async()=>viewer})
+ assert.match(options(),/aria-checked="true" disabled="" aria-label="启用 @streamdown\/mermaid"/)
+ assert.match(options(),/<small>仅主机所有者可管理扩展。<\/small>/)
+ assert.doesNotMatch(options(),/添加扩展/)
+ assert.equal(await client.change('toggle',name,source),false)
+ await client.change('refresh',undefined,source)
+ assert.equal(await b.change('toggle',name),true)
+ await pushed
+ await a.change()
+ assert.deepEqual(clientState(a).active,[])
+ await a.change('toggle',name)
+ await pushed
+ writable = false
+ assert.equal(await a.change('uninstall',name),false)
+ assert.deepEqual(saved.enabled,[file])
+ assert.ok((await readdir(dir)).includes(file))
+ writable = true
+ assert.equal(await a.change('uninstall',name),true)
+ await pushed
+ assert.deepEqual(saved.enabled,[])
+ assert.deepEqual(clientState(b).active,[])
+ await writeFile(dir+'/'+file.replace('a'.repeat(32),'b'.repeat(32)),'')
+ assert.equal((await api(headers)).status,409)
+ assert.equal((await (await api({},'owner','GET')).json())[0].enabled,false)
+})
+test('host registers an authenticated route and restricts changes to owners and scoped npm names',async t=>{
  let route
  register({inject(keys,fn){fn({effect:fn=>fn(),webServer:{register:r=>{route=r}}})}})
  assert.equal(route.auth,'required')

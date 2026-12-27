@@ -3,14 +3,13 @@ import {useSyncExternalStore} from 'react'
 import {versions,validName} from '../bundle/catalog.js'
 export {validName}
 export const recommended = [...versions.keys()]
-const key = 'local-streamdown:enabled'
 const listeners = new Set()
 const subscribe = fn=>{listeners.add(fn); return ()=>listeners.delete(fn)}
 let state = {rows:[],plugins:{},active:[],selected:[],failed:[],issues:[],pending:'initial',error:''}
 const snapshot = ()=>state
 export const useAddons = ()=>useSyncExternalStore(subscribe,snapshot,snapshot)
 function publish(patch) {
-  state = {...state,temporary,issues:[],...patch}
+  state = {...state,issues:[],...patch}
   for (const notify of listeners) notify()
 }
 
@@ -80,10 +79,11 @@ export async function activate(rows,enabled,loader=load) {
   return {plugins,active,failed}
 }
 
-async function request(action,name) {
+async function request(action,name,file,selected) {
   const url = new URL('api/local-streamdown/addons',document.baseURI)
   const options = action ? {method:'POST',headers:{
-    'X-Streamdown-Action':action,'X-Streamdown-Package':name
+    'X-Streamdown-Action':action,'X-Streamdown-Package':name,
+    ...(file && {'X-Streamdown-File':file,'X-Streamdown-Selection':selected.join(',')})
   }} : {}
   let response
   try {
@@ -106,152 +106,129 @@ export async function decodeList(response) {
   const pending = response.headers.get('X-Streamdown-Action')
   const target = response.headers.get('X-Streamdown-Package')
   const remote = ['install','uninstall'].includes(pending) && validName(target) ? {pending,target} : null
-  return {rows:data,remote}
+  return {rows:data,remote,readOnly:response.headers.get('X-Streamdown-Access')!=='write'}
 }
 
 let revision = 0
-let preferences = []
-let temporary = false
-function read() {
-  if (temporary) return preferences
-  try {
-    const saved = JSON.parse(localStorage.getItem(key))
-    if (Array.isArray(saved)) return saved
-    return []
-  } catch {return preferences}
-}
+// Only unacknowledged requests in this page need a grace period. The host owns running jobs.
+let jobs = []
+const selection = rows=>rows.filter(row=>row.enabled).map(row=>row.file)
 
-// Remember unresolved outcomes per tab. Only the host can report a running job.
-const jobKey = 'local-streamdown:operation'
-let remembered
-function jobs() {
-  if (remembered) return remembered
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(jobKey) || '[]')
-    remembered = [saved].flat().filter(job=>validName(job?.target) && ['install','uninstall'].includes(job.pending))
-  } catch {remembered=[]}
-  return remembered
-}
-function remember(...items) {
-  remembered = items
-  try {
-    if (items.length) sessionStorage.setItem(jobKey,JSON.stringify(items))
-    else sessionStorage.removeItem(jobKey)
-  } catch {} // In-memory fallback when browser storage is disabled.
+async function setSwitch(row,source,current) {
+  const action = row.enabled ? 'disable' : 'enable'
+  let rows = state.rows
+  for (let attempt=0;attempt<2;attempt++) {
+    const selected = selection(rows)
+    if (action==='enable') {
+      // Validate untrusted modules in the browser, never in the Host.
+      const preview = await activate(rows,[...selected,row.file],source.load)
+      if (current!==revision) return
+      const failure = preview.failed.find(item=>item.file===row.file)
+      if (failure) throw Error(failure.reason)
+    }
+    try {
+      return await source.request(action,row.name,row.file,selected)
+    } catch (err) {
+      if (err.message!=='stale' || attempt) throw err
+      const latest = await source.request()
+      if (current!==revision) return
+      const same = latest.rows.find(item=>item.file===row.file)
+      if (!same || same.enabled!==row.enabled || latest.remote) return latest
+      rows = latest.rows
+    }
+  }
 }
 
 export async function change(action,name,source={request,load}) {
-  // A page refresh must not supersede an in-flight local POST.
   if (state.pending && state.pending!=='initial' && (action || (!state.remote && state.pending!=='restoring'))) return false
-  if (action==='refresh') {
+  const toggle = action==='toggle'
+  const mutation = action==='install' || action==='uninstall'
+  if ((mutation || toggle) && (state.readOnly || state.error==='offline')) return false
+  const manual = action==='refresh'
+  if (manual) {
     publish({pending:'refresh',issues:state.issues})
-    remember(...jobs().filter(job=>!job.error))
+    jobs = jobs.filter(job=>!job.error)
     action = undefined
   }
   const current = ++revision
-  const toggle = action==='toggle'
-  const offline = toggle && state.error==='offline'
-  const mutation = action==='install' || action==='uninstall'
-  const prior = jobs().filter(job=>job.error && (!mutation || job.target!==name))
-  if (mutation) remember({pending:action,target:name,confirmUntil:Date.now()+3000},...prior)
+  const prior = jobs.filter(job=>job.error && (!mutation || job.target!==name))
+  if (mutation) jobs = [{pending:action,target:name,confirmUntil:Date.now()+3000},...prior]
   if (action || (!state.ready && !state.remote && state.pending!=='refresh')) publish({pending:action||'initial',target:name,issues:prior,error:prior[0]?.error || ''})
   try {
-    const {rows,remote:reported} = toggle ? {rows:state.rows} : await source.request(action,name)
-    if (current!==revision) return
-    const file = toggle && rows.find(row=>row.name===name)?.file
-    if (toggle && !file) throw Error('offline')
-    const disabling = toggle && state.selected.includes(file)
-    function selection(saved) {
-      const enabled = saved.filter(id=>id!==file && rows.some(row=>row.file===id))
-      if (!toggle || disabling) return enabled
-      // Existing active providers keep their slots. A new choice outranks unavailable ones.
-      const active = id=>state.active.includes(id) || !state.selected.includes(id)
-      return [...enabled.filter(active),file,...enabled.filter(id=>!active(id))]
-    }
-    const previousRows = state.rows
-    let selected = read()
-    let enabled = selection(selected)
-    // A different tab may start another job between polls. Keep unacknowledged failures.
-    const fulfilled = job=>rows.some(row=>row.name===job.target)===(job.pending==='install')
-    // A reload GET can reach the host before the POST. Allow two poll intervals without resubmitting.
-    const waiting = !toggle && jobs().find(job=>!job.error && job.confirmUntil>Date.now() && !fulfilled(job))
-    // A new snapshot also re-arms the panel's one-shot poll timer.
+    const row = toggle && state.rows.find(item=>item.name===name)
+    if (toggle && !row) throw Error('stale')
+    const result = toggle ? await setSwitch(row,source,current) : await source.request(action,name)
+    if (current!==revision) return false
+    const {rows,remote:reported,readOnly=false} = result
+    const selected = selection(rows)
+    const fulfilled = job=>rows.some(item=>item.name===job.target)===(job.pending==='install')
+    const waiting = jobs.find(job=>!job.error && job.confirmUntil>Date.now() && !fulfilled(job))
     const operation = reported || waiting
     const remote = operation ? {...operation} : null
-    const issues = offline ? [] : jobs().filter(job=>job.target!==remote?.target && !fulfilled(job))
+    const issues = jobs.filter(job=>job.target!==remote?.target && !fulfilled(job))
       .map(job=>({...job,error:job.error || job.pending+'Unconfirmed'}))
-    if (remote) remember(remote,...issues)
-    else if (!toggle && jobs().length) remember(...issues)
-    const progress = {remote,pending:remote?.pending||'',target:remote?.target,issues}
-    const error = offline ? 'offline' : issues[0]?.error || ''
-    if (!action && state.ready && !state.failed.length && JSON.stringify(rows)===JSON.stringify(state.rows) &&
-        JSON.stringify(enabled)===JSON.stringify(state.active)) {
-      if (remote || state.pending || state.error || error) publish({...progress,error,selected:enabled})
+    jobs = remote ? [remote,...issues] : issues
+    const rejected = toggle && !rows.some(item=>item.file===row.file && item.enabled===!row.enabled)
+    const error = rejected ? 'saveFailed' : issues[0]?.error || ''
+    const progress = {remote,pending:remote?.pending||'',target:remote?.target,issues,readOnly,error}
+    if (!action && !manual && state.ready && !state.failed.length &&
+        JSON.stringify(rows)===JSON.stringify(state.rows) && JSON.stringify(selected)===JSON.stringify(state.active)) {
+      if (remote || state.pending || state.error || error || readOnly!==state.readOnly) publish(progress)
       return true
     }
-    // The host has answered. Loading a renderer must not delay the list or its poll timer.
-    if (!toggle) publish({...progress,rows,error,ready:true,pending:progress.pending || 'restoring'})
-    let next
-    for (;;) {
-      next = await activate(rows,enabled,source.load)
-      if (current!==revision) return
-      // A different tab can save its switches while this module is loading.
-      const latest = read()
-      if (JSON.stringify(latest)===JSON.stringify(selected)) break
-      selected = latest
-      enabled = selection(selected)
-    }
-    // Keep prior choices on transient errors. A recovered, superseded provider stays off.
-    const conflicts = new Set(next.failed.filter(f=>f.reason==='conflict').map(f=>f.file))
-    const unavailable = next.failed.filter(f=>f.reason!=='conflict' && f.file!==file)
-    const choices = [...next.active,...unavailable.map(f=>f.file)]
-    if (action==='uninstall' || (toggle && (disabling || next.active.includes(file))) ||
-        selected.some(id=>conflicts.has(id))) {
-      // A newly installed file may be known only to the other tab.
-      const unseen = selected.filter(id=>!rows.some(row=>row.file===id) && !previousRows.some(row=>row.file===id))
-      preferences = [...choices,...unseen]
-      try {localStorage.setItem(key,JSON.stringify(preferences))}
-      catch {temporary=true}
-    }
-    publish({...next,rows,selected:choices,...progress,error,ready:true})
-    return !mutation || (remote?.target!==name && fulfilled({pending:action,target:name}))
+    if (!toggle) publish({...progress,rows,selected,ready:true,pending:progress.pending || 'restoring'})
+    const next = await activate(rows,selected,source.load)
+    if (current!==revision) return false
+    publish({...next,rows,selected,...progress,ready:true})
+    return !rejected && (!mutation || (remote?.target!==name && fulfilled({pending:action,target:name})))
   } catch (err) {
     if (current!==revision) return false
-    const error = /^(busy|signIn|noRoute|forbidden|invalid|notFound|unsupported|installFailed|uninstallFailed)$/.test(err?.message)?err.message:'offline'
+    const error = /^(busy|stale|saveFailed|signIn|noRoute|forbidden|invalid|notFound|unsupported|conflict|loadFailed|installFailed|uninstallFailed)$/.test(err?.message)?err.message:'offline'
     if (error==='offline' && (mutation || state.remote || !state.ready)) {
       const retries = (state.remote?.retries || 0)+1
-      const job = state.remote || jobs().find(item=>!item.error)
+      const job = state.remote || jobs.find(item=>!item.error)
       if (job && retries<=3) {
         publish({target:job.target,pending:job.pending,remote:{...job,retries},error:'reconnecting'})
         return false
       }
     }
     if (mutation && error!=='offline') {
-      const failed = ['notFound','unsupported','installFailed','uninstallFailed'].includes(error)
-      if (failed) {
-        const issues = [{pending:action,target:name,error},...prior]
-        remember(...issues)
-        publish({pending:'',remote:null,target:name,error,issues})
+      jobs = prior
+      if (['notFound','unsupported','installFailed','uninstallFailed'].includes(error)) {
+        jobs = [{pending:action,target:name,error},...prior]
+        publish({pending:'',remote:null,target:name,error,issues:jobs})
         return false
       }
-      remember(...prior)
     }
     publish({pending:'',remote:null,target:name || state.remote?.target,error})
     return false
   }
 }
 
-export function watchFeatures() {
+let panels = 0
+export function watchPanel() {
+  panels++
   change()
-  const refresh = event=>{
-    if (event.type==='focus' || event.key===key || event.key===null) change()
-  }
+  return ()=>{panels--}
+}
+
+export function watchFeatures(enabled) {
+  const refresh = ()=>change()
+  const unsubscribe = enabled?.subscribe?.(refresh)
   window.addEventListener('focus',refresh)
-  window.addEventListener('storage',refresh)
+  refresh()
+  // DSH only pushes config to owners. Open panels also need package and job updates.
+  let timer = setTimeout(async function tick() {
+    const check = !state.pending && (state.readOnly || !unsubscribe || !state.ready || (panels && !state.error))
+    if (!document.hidden && (state.remote || check)) await refresh()
+    if (timer!=null) timer = setTimeout(tick,state.remote?1500:5000)
+  },5000)
   return ()=>{
     revision++
     state = {...state,pending:'',remote:null,target:null}
+    unsubscribe?.()
     window.removeEventListener('focus',refresh)
-    window.removeEventListener('storage',refresh)
+    clearTimeout(timer)
+    timer = null
   }
 }

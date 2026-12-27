@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Streamdown 图文渲染",
-    "description": "优化助手回复中的图文、代码和公式排版。"
+    "description": "在对话中渲染 Markdown，可按需安装中文排版、数学公式和 Mermaid 图表扩展。"
   }
 }
