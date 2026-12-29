@@ -3,9 +3,9 @@ import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
 import {build} from 'esbuild'
 import {h} from 'hastscript'
-import {createElement,memo,forwardRef} from 'react'
+import React,{createElement,memo,forwardRef} from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
-import {fileTarget,mediaUrl,parts,visibleReasoning} from './src/content.js'
+import {fileTarget,mediaUrl,parts,protectDrives,visibleReasoning} from './src/content.js'
 import spec from './bundle/package.json' with {type:'json'}
 import zh from './bundle/locale/zh.json' with {type:'json'}
 import en from './bundle/locale/en.json' with {type:'json'}
@@ -33,9 +33,9 @@ const ctx = {
 client.apply(ctx)
 const messages = locales.zh
 const text = text=>({kind:'text',text})
-function render(blocks,status='settled',groupPart) {
+function render(blocks,status='settled',groupPart,openFile) {
  return renderToStaticMarkup(createElement(View,{
-   node:{data:{blocks,status,finalNode:{messageId:'m'}}},cwd:'D:/agents',groupPart,
+   node:{data:{blocks,status,finalNode:{messageId:'m'}}},cwd:'D:/agents',groupPart,openFile,
    usePresentation:select=>select({}),useDisclosure:()=>({expanded:true}),t:key=>messages[key],
    useTheme:select=>select({active:{colorScheme:'light'}}),
    renderFactorySlot:(name,p)=>name+'-'+p.images.length
@@ -869,6 +869,218 @@ test('paths, line ranges and URL restrictions',()=>{
  for (const href of ['javascript:x','//test/x','data:x','file:///test','..%2Ftest','%00','%z'])
    assert.equal(fileTarget(href,'D:/a'),undefined)
  assert.equal(mediaUrl('https://test/sub/','D:/图.png'),'https://test/sub/api/file?path=D%3A%2F%E5%9B%BE.png')
+})
+function protectedUrl(url,type='link') {
+ const node = {type,url}
+ protectDrives()({type:'root',children:[node]})
+ return node.url
+}
+test('local file URIs survive remark as native paths, with one decode at the destination',()=>{
+ for (const type of ['link','image','definition']) {
+   assert.equal(protectedUrl('FILE://LocalHost/D:/a%20b/中文.ts#L10',type),'./__sd_drive__/D:/a%20b/中文.ts#L10')
+   assert.equal(protectedUrl('file:///home/user/app.ts#L12-L20',type),'/home/user/app.ts#L12-L20')
+ }
+ for (const [url,path,line] of [
+   ['file:///C:/a%20b/%E4%B8%AD.ts:10','C:/a b/中.ts',10],
+   ['file://localhost/tmp/100%25%20%2520.ts:10-20','/tmp/100% %20.ts',10],
+   ['file:///home/user/app.ts#L12-L20','/home/user/app.ts',12],
+   ['file:///D:/a.ts#L10','D:/a.ts',10],
+   ['file:///D:/a/././b/%2e/c.ts:10:3','D:/a/b/c.ts',10],
+   ['file:///tmp/././app.ts#l10-20','/tmp/app.ts',10],
+   ['file:///c:/a.ts#L9007199254740991','c:/a.ts',Number.MAX_SAFE_INTEGER],
+ ]) assert.deepEqual(fileTarget(protectedUrl(url)),{path,line})
+})
+const invalidLocations = [
+ '#L0','#L20-L10','#L99999999999999999999','#L1-L9007199254740992','#l10-0',
+ ':20-10',':0',':9007199254740992',':1-9007199254740992',':9:0',':9:9007199254740992',
+]
+test('invalid line, end or column values open the file without a selection',()=>{
+ for (const location of invalidLocations) {
+   const url = 'file:///D:/app.ts'+location
+   assert.deepEqual(fileTarget(protectedUrl(url)),{path:'D:/app.ts',line:undefined},url)
+ }
+ for (const path of ['C:10','/C:10','/','C:/','D:/.','/././','D:/dir/.','D:/x:10#L20'])
+   assert.equal(fileTarget(path,'D:/agents'),undefined,path)
+})
+const rejectedFiles = [
+ 'file://evil.com/C:/a.ts','file://127.0.0.1/C:/a.ts','file://user@localhost/C:/a.ts',
+ 'file://localhost:80/C:/a.ts','file:////server/share/a.ts','file://///server/share/a.ts',
+ 'file:///\\server\\share\\a.ts','file:///%5C%5Cserver%5Cshare','file://localhost//server/share',
+ 'file:///%2fserver/share','file:///D://server/share','file:///C:/dir/../x','file:///../x',
+ 'file:///a/%2e%2E/b','file:///D:/a/..\\b','file:///tmp/..%5cb','file:///a%2f..%2fb',
+ 'file:///a?query','file:///a?','file:///a%ZZ','file:///a%E4%B8','file:///a%00','file:///a%1F',
+ 'file:///a%7f','file:///','file://','file://localhost/','file:foo','file:/foo',
+ 'file:///1:/a','file:///AA:/a','file:///C|/a','file:///C:foo','file:///a:b','file:///D:/x:bad',
+ 'file:///D:/x%3Abad','file:///a#L1?x','file:///a#L1%00',
+ 'file:///C:10','file:///c:10-20','file:///./C:10','file:///%2e/./d:10',
+ 'file:///D:/x:10#L20','file:///D:/x:10-20#l30',
+ 'file:///D:/x:10:2#L20','file:///C:/','file://LOCALHOST/d:/','file:///.','file:///C:/.',
+ 'file:///D:/dir/.','file:///D:/dir/%2E','file:///././','file:///D:/././','file:///./.:10',
+ 'file:///D:/a.ts#section','file:///D:/a.ts#Lfoo','file:///D:/a.ts#L','file:///D:/a.ts#L10-',
+ 'file:///D:/a//b.png','file:///D:/a\\b.png','file:///D:/a|b.png','file:///D:/a%7Cb.png',
+ 'file:///D:/a%2Fb.png','file:///D:/a%5cb.png','file:///D:/a%3A10','file:///D:/a%2',
+ 'file:///D:/a.png?x','file:///tmp/%2e%2e/a.png','file:///D:/a%00.png','file:///D:/a%ZZ.png',
+ 'file:///D:/a%C2%85b.ts','file:///D:/a%C2%85b.png','file:///a%C2%80b','file:///a%C2%9Fb',
+ 'file:///D:/a%EF%BF%BDb.ts','file:///D:/a%EF%BF%BDb.png',
+ 'file://evil.com/a.png','file://user@localhost/a.png','file://localhost:80/a.png',
+]
+test('untrusted file URIs are left intact for sanitizer rejection',()=>{
+ for (const url of [...rejectedFiles,'file:///a\x00b','file:///a\x1fb','file:///a\x7fb','file:///a\nb']) {
+   for (const type of ['link','image','definition']) assert.equal(protectedUrl(url,type),url,type+' '+url)
+ }
+})
+
+// SSR omits event handlers. Only spy on JSX creation when checking actual button clicks.
+function renderAndClick(t) {
+ const elements = t.mock.method(React,'createElement')
+ return md=>{
+   elements.mock.resetCalls()
+   const opened = []
+   const html = render([text(md)],'settled',undefined,(...args)=>opened.push(args))
+   assert.ok(!html.includes('[blocked]'),md)
+   assert.deepEqual(opened,[],md)
+   for (const {arguments:[tag,props]} of elements.mock.calls)
+     if (tag==='button' && ['sdr-file','sdr-photo'].includes(props?.className)) props.onClick()
+   return {html,opened}
+ }
+}
+function setImageBase(t) {
+ const original = globalThis.document
+ globalThis.document = {baseURI:'https://example.test/sub/'}
+ t.after(()=>{
+   if (original===undefined) delete globalThis.document
+   else globalThis.document = original
+ })
+}
+function assertNoResource(md,status='settled') {
+ const opened = []
+ const html = render([text(md)],status,undefined,(...args)=>opened.push(args))
+ assert.deepEqual(opened,[],md)
+ assert.ok(!/<(?:button|a|img)\b|<link\b[^>]*\bas="image"|\b(?:href|src)="file:/i.test(html),md)
+ return html
+}
+test('Streamdown renders acp005 destinations and passes the first line to openFile',t=>{
+ const js = 'C:/Users/LG/AppData/Roaming/npm/node_modules/@agentclientprotocol/codex-acp/dist/index.js'
+ const repo = 'D:/agents/dsh-acp-adapter'
+ const spec = repo+'/test/unit/host/empty-response-outcome.spec.ts'
+ const archive = repo+'/.local/zaimokuza-dsh-acp-adapter-0.3.0-rc.4.6.local.7.tgz'
+ const cases = [
+   ['file:///'+js+'#L46284-L46314',js,46284],
+   ['file:///'+js+'#L59422-L59431',js,59422],
+   ['file:///'+spec+'#L577-L623',spec,577],
+   ['file:///'+archive,archive],
+   ['FILE://LocalHost/D:/a%20b/中文.ts#L10','D:/a b/中文.ts',10],
+   ['file:///home/user/app.ts#L12-L20','/home/user/app.ts',12],
+   ['file:///tmp/%E4%B8%AD.ts:10-20','/tmp/中.ts',10],
+   ['file:///C:/dir/app.ts:10','C:/dir/app.ts',10],
+   ['file:///c:/dir/././app.ts:10:3','c:/dir/app.ts',10],
+   ['file://LOCALHOST/d:/app.ts#l10-20','d:/app.ts',10],
+   ['<file:///D:/my dir/a.ts#L1-L2>','D:/my dir/a.ts',1],
+   ['file:///D:/%2520/%252F/%252e%252e/x.ts','D:/%20/%2F/%2e%2e/x.ts'],
+   ...invalidLocations.map(location=>['file:///D:/app.ts'+location,'D:/app.ts']),
+   ['C:/a.ts#L2','C:/a.ts',2],['D:\\dir\\b.ts','D:/dir/b.ts'],['src/a.ts','D:/agents/src/a.ts'],
+ ]
+ const click = renderAndClick(t)
+ for (const [url,path,line] of cases) {
+   const {html,opened} = click('[x]('+url+')')
+   assert.ok(html.includes('class="sdr-file"') && html.includes('title="'+path+'"'),url)
+   assert.deepEqual(opened,[[path,line===undefined ? undefined : {line}]],url)
+ }
+ const {html,opened} = click('[ref][src] [web](https://example.org/docs)\n\n[src]: <file:///D:/ref%20name.ts#L7>')
+ assert.ok(html.includes('href="https://example.org/docs"'))
+ assert.deepEqual(opened,[['D:/ref name.ts',{line:7}]])
+})
+test('Streamdown rejects each unsafe destination as both a link and an image',t=>{
+ setImageBase(t)
+ const unsafe = [...rejectedFiles,'javascript:alert(1)','data:text/html,hello','vbscript:msgbox(1)']
+ for (const url of unsafe) {
+   const html = assertNoResource('[unsafe](<'+url+'>)')
+   assert.ok(html.includes('unsafe [blocked]'),url)
+   assertNoResource('![unsafe](<'+url+'>)')
+ }
+ assertNoResource('[ref][bad] ![remote][bad]\n\n[bad]: file://evil.com/a.png')
+})
+test('NUL and encoded replacement characters cannot become local file targets',t=>{
+ setImageBase(t)
+ for (const prefix of ['D:/','./__sd_drive__/D:/']) {
+   for (const char of ['\x00','%EF%BF%BD']) {
+     const path = prefix+'a'+char+'b'
+     assert.equal(fileTarget(path+'.ts','D:/agents'),undefined,path)
+     assert.equal(fileTarget(path+'.png','D:/agents'),undefined,path)
+     assertNoResource('[x]('+path+'.ts)')
+     assertNoResource('![x]('+path+'.png)')
+   }
+ }
+})
+test('forged drive markers and dot segments cannot produce a network target',t=>{
+ setImageBase(t)
+ for (const prefix of [
+   './__sd_drive__//././/server/share/','./__sd_drive__//server/share/',
+   './__sd_drive__/foo/','./__sd_drive__/C%3A/','./__sd_drive__/D:%2F',
+   './__sd_drive__/%2Fserver/share/','./__sd_drive__/D:/././/server/share/',
+ ]) {
+   const path = prefix+'x'
+   assert.equal(fileTarget(path+'.ts','D:/agents'),undefined,prefix)
+   assertNoResource('[x]('+path+'.ts)')
+   assertNoResource('![x]('+path+'.png)')
+ }
+ for (const path of ['./__sd_drive__/foo','/.//server/share/x.ts','/././/server/share/x.png','D:/a%C2%85b.ts'])
+   assert.equal(fileTarget(path,'D:/agents'),undefined,path)
+ for (const cwd of ['/././/server/share','D:/a\x85b','D:/a/../b'])
+   assert.equal(fileTarget('x.ts',cwd),undefined,cwd)
+})
+test('protected drive destinations reject ambiguous paths and fragments before decoding',t=>{
+ setImageBase(t)
+ const prefix = './__sd_drive__/D:/'
+ for (const tail of [
+   'a%2Fb.ts','a%5Cb.ts','a%3A10','a%7Cb.ts','a.png?%00',
+   'a.ts#%ZZ','a.ts#section','a.ts#bad#L1','a//b.ts','a\\b.ts',
+   'a%2fb.png','a%5cb.png','a.png%3a10','a%7cb.png','a.png#section',
+   'a.png#bad#L1','a//b.png','a\\b.png','a.png#L1?x','a.png?x#L1',
+ ]) {
+   const url = prefix+tail
+   assert.equal(fileTarget(url,'D:/agents'),undefined,url)
+   assertNoResource('[x]('+url+')')
+   assertNoResource('![x]('+url+')')
+ }
+ for (const url of ['#L1','src/x.ts?','src/x.ts#','a|b.ts','a\uFFFDb.ts','./%5F_sd_drive__/D:/a.ts'])
+   assert.equal(fileTarget(url,'D:/agents'),undefined,url)
+ assert.deepEqual(fileTarget(prefix+'a%2520%252F%252e%252e.ts#L12-L14'),
+   {path:'D:/a%20%2F%2e%2e.ts',line:12})
+})
+test('Streamdown preserves literal percent escapes through the image API and openFile',t=>{
+ setImageBase(t)
+ const click = renderAndClick(t)
+ for (const [md,path] of [
+   ['![img](file:///D:/a.png#L1)','D:/a.png'],
+   ['![图](file:///D:/a%20b/图.png)','D:/a b/图.png'],
+   ['![ref][pic]\n\n[pic]: file://localhost/tmp/a.png','/tmp/a.png'],
+   ['![pic](file:///D:/%2520/%252F/%252e%252e/x.png)','D:/%20/%2F/%2e%2e/x.png'],
+ ]) {
+   const {html,opened} = click(md)
+   const src = html.match(/<img\b[^>]*\bsrc="([^"]+)"/)?.[1]
+   assert.equal(src,'https://example.test/sub/api/file?path='+encodeURIComponent(path),md)
+   assert.equal(new URL(src).searchParams.get('path'),path,md)
+   assert.deepEqual(opened,[[path]],md)
+ }
+})
+test('streaming file links and images stay inert until the response settles',t=>{
+ setImageBase(t)
+ const click = renderAndClick(t)
+ for (const partial of ['file:///C:/a','file:///C:/a%2','file:///C:/a.ts#L','file:///C:/a.ts#L10-']) {
+   assertNoResource('[x]('+partial,'running')
+   assertNoResource('[x]('+partial+')','running')
+ }
+ const link = '[x](file:///C:/a.ts#L10-L20)'
+ assertNoResource(link,'running')
+ assert.deepEqual(click(link).opened,[['C:/a.ts',{line:10}]])
+ for (const partial of ['file:///D:/a%2','file:///D:/a%20b.p','file:///D:/a%20b.png'])
+   assertNoResource('![pic]('+partial,'running')
+ const image = '![pic](file:///D:/a%20b.png)'
+ assertNoResource(image,'running')
+ const {html,opened} = click(image)
+ assert.ok(html.includes('src="https://example.test/sub/api/file?path=D%3A%2Fa%20b.png"'))
+ assert.deepEqual(opened,[['D:/a b.png']])
 })
 test('CJK, table, drive path, code, math',async()=>{
  await client.change(undefined,undefined,source)
