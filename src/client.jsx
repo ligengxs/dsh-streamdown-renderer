@@ -1,7 +1,7 @@
 import React, {useContext, useState, useEffect, useMemo} from 'react'
 import {Streamdown,useIsCodeFenceIncomplete,defaultRemarkPlugins,defaultRehypePlugins} from 'streamdown/core'
 import hljs from 'highlight.js/lib/common'
-import {parts,fileTarget,mediaUrl,protectDrives} from './content.js'
+import {parts,fileTarget,localDirectory,mediaUrl,protectDrives} from './content.js'
 import {h} from 'hastscript'
 import {visitParents} from 'unist-util-visit-parents'
 import {Extensions} from './extensions.jsx'
@@ -78,8 +78,26 @@ export const layout = ({t}) => tree => visitParents(tree, 'element', (node, pare
   Object.assign(node, h(fold?'details.sdr-note':'aside.sdr-note', props, label, children))
 })
 
+function openLocal({getOpener,cwd,openFile},target,kind,event) {
+  const {path,relativePath,line,endLine,column} = target
+  try {
+    const nativeEvent = event?.nativeEvent
+    const opener = nativeEvent && getOpener?.()
+    if (opener?.version===1 && typeof opener.tryOpen==='function') {
+      const request = {path:relativePath ?? path,kind}
+      if (cwd) request.cwd = cwd
+      if (line) request.line = line
+      if (endLine) request.endLine = endLine
+      if (column) request.column = column
+      if (opener.tryOpen(request,nativeEvent)===true) return
+    }
+  } catch { /* An unavailable bridge leaves the click to Chat. */ }
+  openFile(path,line ? {line} : undefined)
+}
+
 function Resource({node,href,src,alt,title,children}) {
-  const {cwd,openFile,running,t} = useContext(Context)
+  const context = useContext(Context)
+  const {cwd,running,t} = context
   const [bad,setBad] = useState(null)
   const path = node.tagName==='img' ? src : href
   const external = /^https?:\/\//i.test(path)
@@ -93,11 +111,11 @@ function Resource({node,href,src,alt,title,children}) {
     const photo = <img src={url} alt={label} loading="lazy" referrerPolicy="no-referrer" onError={()=>setBad(url)}/>
     if (node.data?.linked) return photo
     if (external) return <a {...link} aria-label={label}>{photo}</a>
-    return <button className="sdr-photo" type="button" aria-label={label} onClick={()=>openFile(target.path)}>{photo}</button>
+    return <button className="sdr-photo" type="button" aria-label={label} onClick={event=>openLocal(context,target,'image',event)}>{photo}</button>
   }
   if (external) return <a {...link}>{children}</a>
   if (!target || running) return <span>{children}</span>
-  const open = () => openFile(target.path, target.line ? {line:target.line} : undefined)
+  const open = event=>openLocal(context,target,'file',event)
   return <button className="sdr-file" type="button" title={target.path} onClick={open}>{children}</button>
 }
 
@@ -182,7 +200,7 @@ function Reasoning({text,useDisclosure,t,active}) {
   </div>
 }
 
-export function Assistant({node,groupPart,turnProcess,usePresentation,useDisclosure,openFile,cwd,loadImage,renderFactorySlot,useTheme,t}) {
+export function Assistant({node,groupPart,turnProcess,usePresentation,useDisclosure,openFile,cwd,getOpener,loadImage,renderFactorySlot,useTheme,t}) {
   const {status,blocks,step,finalNode} = node.data
   const running = status==='running'
   const keep = usePresentation(p=>p.foldedReplies==='all')
@@ -193,7 +211,8 @@ export function Assistant({node,groupPart,turnProcess,usePresentation,useDisclos
     !blocks.some(b=>b.kind!=='reasoning' && b.kind!=='tool-call'))
   const rehype = useMemo(()=>[...Object.values(defaultRehypePlugins),[layout,{t}]],[t])
   const {plugins,active} = useAddons()
-  const ctx = useMemo(()=>({cwd,openFile,running,t,plugins,useTheme}),[cwd,openFile,running,t,plugins,useTheme])
+  const ctx = useMemo(()=>({cwd:localDirectory(cwd),openFile,getOpener,running,t,plugins,useTheme}),
+    [cwd,openFile,getOpener,running,t,plugins,useTheme])
   if (!rows.length && !stopped) return null
   const select = status==='settled' && finalNode?.messageId!=null
   function render({id,kind,text,images}) {
@@ -219,7 +238,13 @@ export const inject = ['slots','locale']
 export function apply(ctx,config={}) {
   ctx.locale.register(ns,messages)
   const slot = {name:'conversation.chat.node',key:'assistant-step',priority:-1,locale:ns}
-  ctx.slots.inject(slot.name,()=>ctx.slots.register(slot,Assistant))
+  let active = true
+  ctx.effect(()=>()=>{active=false})
+  const getOpener = ()=>active && ctx.get?.('dshLocalFileOpenerV1',false)
+  function ChatNode(props) {
+    return <Assistant {...props} getOpener={getOpener}/>
+  }
+  ctx.slots.inject(slot.name,()=>ctx.slots.register(slot,ChatNode))
   ctx.effect(()=>watchFeatures(config.enabled))
   const options = {name:'plugins.bundle.config',key:manifest.name,locale:ns,registrant:ns+'/extensions'}
   ctx.slots.inject(options.name,()=>ctx.slots.register(options,Extensions))
