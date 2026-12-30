@@ -1,18 +1,15 @@
 import {execFile} from 'node:child_process'
-import {mkdtemp,rename, readFile, readdir, rm, unlink, writeFile} from 'node:fs/promises'
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
 import {randomUUID} from 'node:crypto'
 import {tmpdir} from 'node:os'
-import {join,delimiter,resolve} from 'node:path'
+import {join,delimiter} from 'node:path'
 import {existsSync} from 'node:fs'
-import {promisify} from 'node:util'
+import {promisify,stripVTControlCharacters} from 'node:util'
 import {versions,validName} from './catalog.js'
+import {artifact,describe,storage,wrapAddon} from './storage.js'
 import spec from './package.json' with {type:'json'}
 
 const execute = promisify(execFile)
-// SemVer cannot contain underscores. The old dot separator was ambiguous in package names.
-const artifact = /^client\.addon-([a-z0-9_.-]+)_(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)_[a-f0-9]{32}\.js$/
-const legacyArtifact = /^client\.addon-([a-z0-9_.-]+?)\.(\d+\.\d+\.\d+(?:-[\w.-]+)?)\.([a-f0-9]{32})\.js$/
-const registry = 'https://registry.npmjs.org/'
 
 // Only the compiled browser module survives installation. Never import npm code in the Host.
 export async function compileAddon(name, directory) {
@@ -29,26 +26,57 @@ export async function compileAddon(name, directory) {
   const imports = Object.values(result.metafile.outputs).flatMap(o=>o.imports)
   if (result.outputFiles.length!==1 || imports.some(i=>!['react','react/jsx-runtime','react-dom'].includes(i.path)))
     throw Error('unsupported')
-  const source = 'window.__ModuleLoader__.load({id:'+JSON.stringify(spec.name)+',chunk:'+JSON.stringify(file)+
-    ',factory(require){const module={exports:{}}; (function(module,exports,require){\n'+
-    result.outputFiles[0].text+'\n})(module,module.exports,require);return module.exports}});\n'
-  return {file,source}
+  return {file,source:wrapAddon(file,result.outputFiles[0].text)}
 }
 
-export async function download(name) {
+export function registryArgs(registry='') {
+  const value = registry.trim()
+  if (!value) return [] // Let npm resolve both user settings and its built-in default.
+  const url = URL.parse(value)
+  if (!url || !/^https?:\/\/[^/]/i.test(value) || /[\s\\?#]/.test(value) ||
+      url.username || url.password || value.split('/')[2].includes('@'))
+    throw Error('invalidRegistry')
+  const base = url.href.endsWith('/') ? url.href : url.href+'/'
+  return ['--registry='+base,'--@streamdown:registry='+base]
+}
+
+// Spawn npm without a shell, including on Windows where npm.cmd needs cmd.exe.
+export function npmCommand(args) {
+  if (process.platform!=='win32') return ['npm',args]
+  const cli = (process.env.PATH || '').split(delimiter)
+    .filter(Boolean).map(dir=>join(dir,'node_modules/npm/bin/npm-cli.js')).find(path=>existsSync(path))
+  if (!cli) throw Error('npmUnavailable')
+  return [process.execPath,[cli,...args]]
+}
+
+// Never forward execFile's command, stderr or registry details to the client.
+export function npmError(err) {
+  if (['ENOENT','EACCES','EPERM','ENOEXEC'].includes(err.code)) return 'npmUnavailable'
+  if (err.code==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'installFailed'
+  const output = stripVTControlCharacters(err.stderr || '')
+  const code = output.match(/^npm (?:error|ERR!) code (\S+)/im)?.[1] || err.code
+  if (code==='E404' || code==='ETARGET') return 'notFound'
+  if (err.killed || ['ETIMEDOUT','ESOCKETTIMEDOUT','ERR_SOCKET_TIMEOUT','FETCH_TIMEOUT'].includes(code) ||
+      /(?:network|request|response|fetch) timeout|timed out/i.test(output)) return 'downloadTimeout'
+  return 'installFailed'
+}
+
+export async function download(name,registry) {
   if (!validName(name)) throw Error('invalid')
+  const flags = registryArgs(registry)
   const cwd = await mkdtemp(join(tmpdir(),'dsh-streamdown-'))
   try {
     const dependencies = {[name]:versions.get(name) ?? 'latest'}
     await writeFile(join(cwd,'package.json'), JSON.stringify({private:true,dependencies}))
-    // Run npm directly so a timeout also terminates the install on Windows.
-    const args = ['install','--ignore-scripts','--no-audit','--no-fund','--no-package-lock',
-      '--workspaces=false',...(versions.has(name)?['--prefer-offline']:[]),'--fetch-retries=1','--registry='+registry,'--@streamdown:registry='+registry]
-    const cli = process.platform==='win32' && process.env.PATH.split(delimiter)
-      .map(dir=>join(dir,'node_modules/npm/bin/npm-cli.js')).find(path=>existsSync(path))
-    if (process.platform==='win32' && !cli) throw Error('npm')
-    await execute(cli?process.execPath:'npm',cli?[cli,...args]:args,{cwd,timeout:180000,windowsHide:true})
-    return await compileAddon(name,cwd)
+    // Keep error codes available even with a silent or customized user config.
+    const [command,args] = npmCommand(['install','--ignore-scripts','--no-audit','--no-fund','--no-package-lock',
+      '--loglevel=error','--no-color','--heading=npm','--no-json','--logs-max=0',
+      '--workspaces=false',...(versions.has(name)?['--prefer-offline']:[]),'--fetch-retries=1',...flags])
+    try {
+      await execute(command,args,{cwd,timeout:180000,windowsHide:true})
+    } catch (err) {throw Error(npmError(err))}
+    try {return await compileAddon(name,cwd)}
+    catch {throw Error('compileFailed')}
   } finally {
     await rm(cwd,{recursive:true,force:true,maxRetries:3})
   }
@@ -56,16 +84,12 @@ export async function download(name) {
 
 // A route can be registered again while the previous instance is still downloading.
 const operations = globalThis[Symbol.for(spec.name+'/operations')] ??= new Map()
-export function manager(directory, install=download, switches) {
-  const root = resolve(directory)
+export function manager(directory, install=download, switches, store=storage(directory)) {
+  const {root} = store
   async function list() {
-    const rows = []
+    const rows = await store.list()
     const enabled = new Set(switches?.read())
-    for (const file of await readdir(directory)) {
-      const match = artifact.exec(file) || legacyArtifact.exec(file)
-      if (match) rows.push({name:'@streamdown/'+match[1],version:match[2],file,enabled:enabled.has(file)})
-    }
-    return rows
+    return rows.map(row=>({...row,enabled:enabled.has(row.file)}))
   }
   return async function handle(req,res,peer) {
     const owner = peer?.principal?.kind==='owner'
@@ -94,32 +118,31 @@ export function manager(directory, install=download, switches) {
       if (switching || action==='uninstall') {
         // A reinstalled package gets a new file. Stale windows must not enable its replacement.
         const file = req.headers['x-streamdown-file']
-        if (switching && !installed.some(row=>row.file===file)) return send(409,'stale')
+        const target = installed.find(row=>row.file===file)
+        if (switching && !target) return send(409,'stale')
+        if (action==='enable' && target.unavailable) return send(409,'loadFailed')
         const selected = rows.filter(row=>row.enabled).map(row=>row.file)
-        const enabled = selected.filter(id=>!installed.some(row=>row.file===id))
+        // Rollback must not reactivate a missing version of this package.
+        const saved = switches?.read() ?? []
+        const enabled = saved.filter(id=>describe(id)?.name!==name)
         if (action==='enable') {
-          if (selected.includes(file)) return send(200,rows)
-          if ((req.headers['x-streamdown-selection'] || '')!==selected.join(',')) return send(409,'stale')
+          if (target.enabled && enabled.length+1===saved.length) return send(200,rows)
+          if (!target.enabled && (req.headers['x-streamdown-selection'] || '')!==selected.join(',')) return send(409,'stale')
           enabled.push(file)
         }
-        if (action==='enable' || enabled.length!==selected.length) {
+        if (action==='enable' || enabled.length!==saved.length) {
           try {await switches.save(enabled)}
           catch {return send(500,'saveFailed')}
         }
-        if (action==='uninstall') for (const row of installed) await unlink(join(directory,row.file))
+        if (action==='uninstall') await store.remove(installed)
       } else if (!installed.length) {
-        const {file,source} = await install(name)
-        const path = join(directory,file)
-        const stage = path+'.tmp'
-        try {
-          await writeFile(stage,source,{flag:'wx'})
-          await rename(stage,path)
-        } finally {await rm(stage,{force:true})}
+        await store.install(name,await install(name))
       }
       send(200,await list())
     } catch (err) {
-      const missing = err.stderr?.includes('E404')
-      send(500,switching?'saveFailed':missing?'notFound':err.errors || err.message==='unsupported'?'unsupported':action+'Failed')
+      const known = ['downloadTimeout','npmUnavailable','compileFailed','invalidRegistry','notFound']
+      if (action==='install' && known.includes(err?.message)) return send(500,err.message)
+      send(500,switching?'saveFailed':action+'Failed')
     } finally {operations.delete(root)}
   }
 }

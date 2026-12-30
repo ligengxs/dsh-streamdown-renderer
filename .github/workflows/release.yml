@@ -1,0 +1,111 @@
+name: Verify and release bundle
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.bundle.outputs.tag }}
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.24.0
+      - name: Rebuild from the lockfile and check committed outputs
+        id: source
+        run: |
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          npm ci --ignore-scripts
+          npm run build
+          git diff --exit-code --stat HEAD -- bundle
+          extra=$(git ls-files --others --exclude-standard -- bundle)
+          test -z "$extra" || { printf 'Untracked bundle files\n%s\n' "$extra"; exit 1; }
+      - run: npm test
+      - run: node --test test/compat-messages.mjs
+      - name: Install isolated DSH and browser tools
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/cli" --ignore-scripts --no-audit --no-fund \
+            @deepseek-ai/dsh@0.3.0-rc.4 pnpm@10.34.10
+          echo "$RUNNER_TEMP/cli/bin" >> "$GITHUB_PATH"
+          browser="$RUNNER_TEMP/compat/browser-tools"
+          npm install --prefix "$browser" --ignore-scripts --no-audit --no-fund \
+            playwright-core@1.55.0 @sparticuz/chromium@140.0.0
+          node - "$browser" <<'NODE'
+          const assert = require('node:assert/strict')
+          const modules = process.argv[2] + '/node_modules/'
+          assert.equal(require(modules+'playwright-core/package.json').version,'1.55.0')
+          assert.equal(require(modules+'@sparticuz/chromium/package.json').version,'140.0.0')
+          NODE
+      - name: Test release gates
+        env:
+          DSH_INSTALL_DIR: ${{ runner.temp }}/cli/lib/node_modules/@deepseek-ai/dsh
+        run: node --test test/release.mjs
+      - name: Pack once, verify protected installation and run live browser checks
+        id: bundle
+        env:
+          DSH_INSTALL_DIR: ${{ runner.temp }}/cli/lib/node_modules/@deepseek-ai/dsh
+        run: |
+          test "$(pnpm --version)" = 10.34.10
+          node scripts/release.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.bundle.outputs.tag != ''
+        with:
+          name: tested-bundle
+          path: ${{ runner.temp }}/tested/
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: verify
+    if: >-
+      needs.verify.result == 'success' && github.event_name == 'push' &&
+      !github.event.deleted && startsWith(github.ref, 'refs/tags/v') &&
+      github.ref_name == needs.verify.outputs.tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tested-bundle
+          path: tested
+      - name: Verify tag target and publish only the tested files
+        working-directory: tested
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          SHA256: ${{ needs.verify.outputs.sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$TAG" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]
+          file="local-dsh-streamdown-renderer-${TAG#v}.tgz"
+          printf '%s  %s\n' "$SHA256" "$file" | cmp - "$file.sha256"
+          sha256sum --check --strict "$file.sha256"
+          target=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ && "$target" == "$COMMIT" ]]
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$COMMIT"
+          gh release create "$TAG" "$file" "$file.sha256" --verify-tag \
+            --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+            --notes "For a protected fresh install, use scripts/install.mjs from the [matching source]($source) ($COMMIT) together with $file. Pass this release's SHA256 to --sha256 after verifying the release origin.
+
+          SHA256 for $file
+
+              $SHA256"

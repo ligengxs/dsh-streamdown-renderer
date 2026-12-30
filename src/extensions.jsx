@@ -55,7 +55,7 @@ export function Extensions({t}) {
         const row = installed.get(pkg)
         const [scope,id] = pkg.split('/')
         const enabled = !!row?.enabled
-        const reason = failed.find(item=>item.name===pkg)?.reason
+        const reason = row?.unavailable ? 'loadFailed' : failed.find(item=>item.name===pkg)?.reason
         const action = row ? 'uninstall' : 'install'
         const switching = target===pkg && pending==='toggle'
         const updating = changing && target===pkg
@@ -67,7 +67,7 @@ export function Extensions({t}) {
           <button type="button" data-action={action} disabled={disabled}
             aria-label={label+' '+pkg} title={scopeLabel} onClick={()=>change(action,pkg)}>{label}</button>
           <button type="button" role="switch" aria-checked={enabled}
-            disabled={!row || (!switching && disabled)} aria-disabled={switching || undefined}
+            disabled={!row || (row.unavailable && !enabled) || (!switching && disabled)} aria-disabled={switching || undefined}
             aria-label={t('enable')+' '+pkg} title={scopeLabel} onClick={()=>!switching && change('toggle',pkg)}/>
           {(updating || switching) && <progress aria-label={(switching?t(enabled?'disabling':'enabling'):label)+' '+pkg}/>}
           {reason && <small role="alert">{t(reason)}</small>}
@@ -75,7 +75,12 @@ export function Extensions({t}) {
       })}
     </ul>
     {error && <div className="sdr-line" role="alert">
-      <div>{issues.length ? issues.map(job=><div key={job.target}>{job.target+' · '}{t(job.error)}</div>)
+      <div>{issues.length ? issues.map(job=><div key={job.target}>
+        {job.target+' · '}{t(job.error)}
+        {job.pending==='install' && !readOnly && !installed.has(job.target) &&
+          <button type="button" disabled={disabled} aria-label={t('retry')+' '+job.target}
+            onClick={()=>change('install',job.target)}>{t('retry')}</button>}
+      </div>)
         : <>{target && target+' · '}{t(error)}</>}</div>
       <button type="button" disabled={!!pending} onClick={()=>change('refresh')}>{t(pending==='refresh'?'refreshing':'refresh')}</button>
     </div>}

@@ -15,6 +15,8 @@ const compiled = await build({stdin:{contents:"export * from './src/client.jsx';
   packages:'external',loader:{'.css':'text'},write:false})
 import {manager,compileAddon} from './bundle/addons.js'
 import {apply as register} from './bundle/index.js'
+import {storage,wrapAddon} from './bundle/storage.js'
+import './test/storage.mjs'
 import {mkdir,mkdtemp,rm,writeFile,unlink,readdir,copyFile} from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
 await mkdir('.tmp',{recursive:true})
@@ -247,18 +249,48 @@ test('host progress is visible while a previously enabled extension is still loa
  assert.match(panel,/安装中… @streamdown\/slow/)
  assert.match(panel,/aria-busy="true"/)
 })
-test('local failures persist by package until explicit refresh',async()=>{
+test('local failures persist by package until explicit refresh',async t=>{
+ setupClient(t)
+ await client.change('refresh',undefined,source)
  const missing = {request:async()=>{throw Error('notFound')}}
  for (const pkg of ['one','two','one']) await client.change('install','@streamdown/'+pkg,missing)
+ const retries = new Map()
+ function collect(node) {
+   if (Array.isArray(node)) return node.forEach(collect)
+   if (!node?.props) return
+   if (node.type==='button' && node.props.children===messages.retry) {
+     assert.equal(node.props.disabled,false)
+     retries.set(node.props['aria-label'],node.props.onClick)
+   }
+   collect(node.props.children)
+ }
  for (let i=0;i<2;i++) {
-   const panel = options()
-   assert.match(panel,/@streamdown\/one · 在 npm 上未找到此包/)
-   assert.match(panel,/@streamdown\/two · 在 npm 上未找到此包/)
-   assert.equal(panel.match(/在 npm 上未找到此包/g).length,2)
+   retries.clear()
+   const panel = renderToStaticMarkup(createElement(()=>{
+     const tree = Options({t:key=>messages[key]})
+     collect(tree)
+     return tree
+   }))
+   assert.match(messages.notFound,/当前源找不到包.*重试/)
+   assert.equal(panel.split(messages.notFound).length-1,2)
+   assert.equal(panel.match(/aria-label="重试安装 /g)?.length,2)
+   for (const pkg of ['@streamdown/one','@streamdown/two']) {
+     assert.ok(panel.includes(pkg+' · '+messages.notFound))
+     assert.ok(retries.has('重试安装 '+pkg))
+   }
    await client.change(undefined,undefined,source)
  }
+ const calls = []
+ t.mock.method(globalThis,'fetch',async (url,{headers})=>{
+   calls.push([headers['X-Streamdown-Action'],headers['X-Streamdown-Package']])
+   return new Response('"notFound"',{status:500})
+ })
+ await retries.get('重试安装 @streamdown/two')()
+ assert.deepEqual(calls,[['install','@streamdown/two']])
+ assert.equal(options().split(messages.notFound).length-1,2)
  await client.change('refresh',undefined,source)
- assert.doesNotMatch(options(),/未找到此包/)
+ assert.ok(!options().includes(messages.notFound))
+ assert.doesNotMatch(options(),/重试安装|role="alert"/)
 })
 test('refresh after an access interruption reconciles the pending installation',async()=>{
  const remote = {pending:'install',target:'@streamdown/waiting'}
@@ -297,9 +329,17 @@ test('a failed POST remains visible on return until explicitly refreshed',async(
  }}
  await client.change('install','@streamdown/missing',api)
  await client.change(undefined,undefined,api)
- assert.match(options(),/@streamdown\/missing · 在 npm 上未找到此包/)
+ assert.match(options(),/@streamdown\/missing · 当前源找不到包或所需版本。请核对包名或更换源后重试。/)
+ assert.match(options(),/aria-label="重试安装 @streamdown\/missing"/)
+ assert.match(options(locales.en),/@streamdown\/missing · Package or version missing from this registry\..*retry\./)
+ assert.match(options(locales.en),/aria-label="Retry install @streamdown\/missing"/)
  await client.change('refresh',undefined,api)
- assert.doesNotMatch(options(),/未找到此包/)
+ for (const labels of [messages,locales.en]) {
+   const panel = options(labels)
+   assert.ok(!panel.includes(labels.notFound))
+   assert.ok(!panel.includes(labels.retry+' @streamdown/missing'))
+   assert.doesNotMatch(panel,/role="alert"/)
+ }
 })
 test('clients use the host after reload without touching browser storage',async t=>{
  let reads = 0
@@ -482,6 +522,43 @@ test('a client load failure does not overwrite shared choices and can still be d
  await client.change('refresh',undefined,api)
  assert.deepEqual(clientState(client).selected,[])
 })
+test('unavailable chunks stop cached and lazy activation while preserving disable and removal',async()=>{
+ const cached=await import('@streamdown/cjk')
+ const row={...rows[0],enabled:true}
+ let loads=0
+ let readOnly=false
+ const api={request:async()=>({rows:[{...row}],readOnly}),load:async()=>{loads++;return cached}}
+ await client.change('refresh',undefined,api)
+ assert.deepEqual(clientState(client).active,[row.file])
+ row.unavailable=true
+ await client.change(undefined,undefined,api)
+ assert.deepEqual(clientState(client).active,[])
+ assert.deepEqual(clientState(client).selected,[row.file])
+ assert.equal(loads,1)
+ assert.match(options(),/扩展加载失败/)
+ assert.match(options(),/aria-checked="true" aria-label="启用 @streamdown\/cjk"/)
+ row.enabled=false
+ await client.change('refresh',undefined,api)
+ assert.match(options(),/aria-checked="false" disabled="" aria-label="启用 @streamdown\/cjk"/)
+ assert.match(options(),/data-action="uninstall" aria-label="卸载 @streamdown\/cjk"/)
+ assert.match(options(),/扩展加载失败/)
+ row.enabled=true
+ readOnly=true
+ await client.change('refresh',undefined,api)
+ assert.match(options(),/data-action="uninstall" disabled="" aria-label="卸载 @streamdown\/cjk"/)
+ assert.match(options(),/aria-checked="true" disabled="" aria-label="启用 @streamdown\/cjk"/)
+ const lazy=await client.activate([{...row,name:'@streamdown/mermaid'}],[row.file],api.load)
+ assert.deepEqual(lazy.active,[])
+ assert.equal(lazy.failed[0].reason,'loadFailed')
+ assert.equal(loads,1)
+ delete row.unavailable
+ readOnly=false
+ await client.change('refresh',undefined,api)
+ assert.deepEqual(clientState(client).active,[row.file])
+ assert.equal(loads,2)
+ assert.doesNotMatch(options(),/扩展加载失败/)
+ await client.change('refresh',undefined,source)
+})
 test('overlapping renderer languages keep the first provider before and after refresh',async()=>{
  const rows = ['first','second'].map(file=>({name:'@streamdown/'+file,file}))
  const api = {request:inventory(()=>rows),load:async({file})=>({
@@ -651,12 +728,12 @@ test('read-only clients catch up without storage, overlapping reads or backgroun
 test('shared extension settings survive host reactivation and reach other clients',async t=>{
  const dir = await mkdtemp(resolve('.tmp/shared-'))
  t.after(()=>rm(dir,{recursive:true,force:true}))
- for (const file of ['index.js','addons.js','catalog.js','package.json'])
+ for (const file of ['index.js','addons.js','storage.js','catalog.js','package.json'])
    await copyFile(resolve('bundle',file),dir+'/'+file)
  const host = await import(pathToFileURL(dir+'/index.js').href)
  const file = 'client.addon-mermaid_2.0.0_'+'a'.repeat(32)+'.js'
  const name = '@streamdown/mermaid'
- await writeFile(dir+'/'+file,'')
+ await writeFile(dir+'/'+file,wrapAddon(file,''))
  let saved = {unrelated:17}
  let writable = true
  let handler
@@ -673,7 +750,8 @@ test('shared extension settings survive host reactivation and reach other client
    }}
    host.apply({
      fiber:{entry},get:key=>key==='configEditor' && writable ? editor : undefined,
-     inject(keys,fn){fn({effect:fn=>fn(),webServer:{register:route=>{handler=route.handler}}})}
+     inject(keys,fn){fn({effect:fn=>fn(),profileContext:{name:'test'},dshPath:(...parts)=>resolve(dir,...parts),
+       webServer:{register:route=>{if (route.handler) handler=route.handler}}})}
    },config)
  }
  mount()
@@ -735,13 +813,20 @@ test('shared extension settings survive host reactivation and reach other client
  await pushed
  assert.deepEqual(saved.enabled,[])
  assert.deepEqual(clientState(b).active,[])
- await writeFile(dir+'/'+file.replace('a'.repeat(32),'b'.repeat(32)),'')
+ const replacement = file.replace('a'.repeat(32),'b'.repeat(32))
+ await writeFile(dir+'/'+replacement,wrapAddon(replacement,''))
+ mount()
+ assert.deepEqual(await (await api({},'owner','GET')).json(),[])
+ await storage(resolve(dir,'data','streamdown-renderer','test')).install(name,{
+   file:replacement,source:wrapAddon(replacement,'')
+ })
  assert.equal((await api(headers)).status,409)
  assert.equal((await (await api({},'owner','GET')).json())[0].enabled,false)
 })
 test('host registers an authenticated route and restricts changes to owners and scoped npm names',async t=>{
  let route
- register({inject(keys,fn){fn({effect:fn=>fn(),webServer:{register:r=>{route=r}}})}})
+ register({inject(keys,fn){fn({effect:fn=>fn(),profileContext:{name:'test'},dshPath:(...parts)=>resolve('.tmp',...parts),
+   webServer:{register:r=>{if (r.handler) route=r}}})}})
  assert.equal(route.auth,'required')
  assert.equal(route.path,'/api/local-streamdown/addons')
  const dir = await mkdtemp('.tmp/host-')
@@ -770,7 +855,7 @@ test('host registers an authenticated route and restricts changes to owners and 
  assert.deepEqual(await call('install',name),result)
  assert.deepEqual(await call(),result)
  assert.deepEqual((await call('uninstall',name)).data,[])
- assert.deepEqual(await readdir(dir),[])
+ assert.deepEqual(await readdir(dir),['addons-v1.json'])
  const fresh = await call('install',name)
  assert.notEqual(fresh.data[0].file,result.data[0].file)
  const old = await client.activate(fresh.data,[result.data[0].file])

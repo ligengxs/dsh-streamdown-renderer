@@ -60,6 +60,7 @@ export async function activate(rows,enabled,loader=load) {
     const row = rows.find(item=>item.file===file)
     if (!row) continue
     try {
+      if (row.unavailable) throw Error('loadFailed')
       const [slot,plugin] = row.name==='@streamdown/mermaid'
         ? ['mermaid',{language:'mermaid',getMermaid:async opts=>adapt(await loadModule(row))[1].getMermaid(opts)}]
         : adapt(await loadModule(row),row.name)
@@ -183,7 +184,7 @@ export async function change(action,name,source={request,load}) {
     return !rejected && (!mutation || (remote?.target!==name && fulfilled({pending:action,target:name})))
   } catch (err) {
     if (current!==revision) return false
-    const error = /^(busy|stale|saveFailed|signIn|noRoute|forbidden|invalid|notFound|unsupported|conflict|loadFailed|installFailed|uninstallFailed)$/.test(err?.message)?err.message:'offline'
+    const error = /^(busy|stale|saveFailed|signIn|noRoute|forbidden|invalid|notFound|downloadTimeout|npmUnavailable|compileFailed|invalidRegistry|unsupported|conflict|loadFailed|installFailed|uninstallFailed)$/.test(err?.message)?err.message:'offline'
     if (error==='offline' && (mutation || state.remote || !state.ready)) {
       const retries = (state.remote?.retries || 0)+1
       const job = state.remote || jobs.find(item=>!item.error)
@@ -194,7 +195,7 @@ export async function change(action,name,source={request,load}) {
     }
     if (mutation && error!=='offline') {
       jobs = prior
-      if (['notFound','unsupported','installFailed','uninstallFailed'].includes(error)) {
+      if (['notFound','downloadTimeout','npmUnavailable','compileFailed','invalidRegistry','unsupported','installFailed','uninstallFailed'].includes(error)) {
         jobs = [{pending:action,target:name,error},...prior]
         publish({pending:'',remote:null,target:name,error,issues:jobs})
         return false

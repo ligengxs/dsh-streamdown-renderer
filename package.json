@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test test.mjs"
+    "pack:bundle": "node --experimental-vm-modules scripts/pack.mjs",
+    "install:bundle": "node scripts/install.mjs",
+    "test": "node --test test.mjs test/registry.mjs test/registry-client.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/schemastery": "3.20.1",

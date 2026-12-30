@@ -17,6 +17,7 @@
     "index.js",
     "client.js",
     "addons.js",
+    "storage.js",
     "catalog.js",
     "cordis.patch.yml",
     "locale/*.json",
