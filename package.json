@@ -6,7 +6,8 @@
     "build": "node build.mjs",
     "pack:bundle": "node --experimental-vm-modules scripts/pack.mjs",
     "install:bundle": "node scripts/install.mjs",
-    "test": "node --test test.mjs test/resources.mjs test/extensions.mjs test/host.mjs test/storage.mjs test/registry.mjs test/registry-client.mjs"
+    "test": "node build.mjs && npm run test:built",
+    "test:built": "node --test test.mjs test/resources.mjs test/extensions.mjs test/host.mjs test/storage.mjs test/registry.mjs test/registry-client.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/schemastery": "3.20.1",

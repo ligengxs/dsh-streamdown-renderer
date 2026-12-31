@@ -5,6 +5,7 @@ import {isAbsolute, join, resolve} from 'node:path'
 import {isDeepStrictEqual, parseArgs} from 'node:util'
 import {gunzipSync} from 'node:zlib'
 import spec from '../bundle/package.json' with {type:'json'}
+import {bundleFiles} from './bundle-files.mjs'
 
 const {name,version} = spec
 const entryId = 'local-streamdown-renderer'
@@ -45,11 +46,8 @@ async function verify(bytes,fromDsh,app) {
   check(isDeepStrictEqual(manifest,spec),'Manifest mismatch: use the installer from the matching release')
   const patch = parse(text(spec.dsh.bundle.patch.slice(2)))
   check(isDeepStrictEqual(patch,[{insert:[{id:entryId,name}]}]),'Wrong plugin patch')
-  const sources = await readdir(new URL('../bundle/',import.meta.url))
-  const required = ['package.json','locale/en.json','locale/zh.json',
-    ...spec.files.filter(file=>sources.includes(file))]
-  for (const file of required) check(entries.has(file),'Missing package member: '+file)
-  check(entries.size===required.length,'Unexpected files: verify the matching release')
+  for (const file of bundleFiles) check(entries.has(file),'Missing package member: '+file)
+  check(entries.size===bundleFiles.length,'Unexpected files: verify the matching release')
 }
 
 function mentionsPlugin(row) {

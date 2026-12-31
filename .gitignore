@@ -3,3 +3,5 @@ node_modules/
 .tmp/
 *.tgz
 bundle/client.addon-*.js
+/bundle/client.js
+/bundle/NOTICE.txt

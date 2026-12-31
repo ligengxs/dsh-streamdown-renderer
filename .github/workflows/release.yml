@@ -28,16 +28,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24.24.0
-      - name: Rebuild from the lockfile and check committed outputs
+      - name: Install locked dependencies in a clean source checkout
         id: source
         run: |
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           npm ci --ignore-scripts
-          npm run build
-          git diff --exit-code --stat HEAD -- bundle
-          extra=$(git ls-files --others --exclude-standard -- bundle)
-          test -z "$extra" || { printf 'Untracked bundle files\n%s\n' "$extra"; exit 1; }
-      - run: npm test
+          test ! -e bundle/client.js && test ! -e bundle/NOTICE.txt
       - run: node --test test/compat-messages.mjs
       - name: Install isolated DSH and browser tools
         run: |
@@ -57,13 +53,18 @@ jobs:
         env:
           DSH_INSTALL_DIR: ${{ runner.temp }}/cli/lib/node_modules/@deepseek-ai/dsh
         run: node --test test/release.mjs
-      - name: Pack once, verify protected installation and run live browser checks
+      - name: Build and pack once, run unit tests, verify installation and check the browser
         id: bundle
         env:
           DSH_INSTALL_DIR: ${{ runner.temp }}/cli/lib/node_modules/@deepseek-ai/dsh
         run: |
           test "$(pnpm --version)" = 10.34.10
           node scripts/release.mjs
+      - name: Check for unexpected source changes
+        run: |
+          git diff --exit-code --stat HEAD
+          extra=$(git ls-files --others --exclude-standard)
+          test -z "$extra" || { printf 'Untracked files\n%s\n' "$extra"; exit 1; }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && steps.bundle.outputs.tag != ''
         with:

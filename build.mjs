@@ -3,7 +3,10 @@ import {readFile, writeFile, readdir} from 'node:fs/promises'
 import {join} from 'node:path'
 import spec from './bundle/package.json' with {type:'json'}
 
-const {code,inputs,imports} = await compileBrowser('src/client.jsx',{jsx:'automatic',loader:{'.css':'text'}})
+const root = import.meta.dirname
+const {code,inputs,imports} = await compileBrowser('src/client.jsx',{
+  absWorkingDir:root,jsx:'automatic',loader:{'.css':'text'}
+})
 const wrapper = `window.__ModuleLoader__.load({
     id:${JSON.stringify(spec.name)},
     factory(require){
@@ -12,8 +15,7 @@ const wrapper = `window.__ModuleLoader__.load({
       return {apply:module.exports.apply,inject:module.exports.inject};
     }
   });\n`
-await writeFile('bundle/client.js',wrapper)
-console.log('client.js',Buffer.byteLength(wrapper),'bytes',imports)
+await writeFile(join(root,'bundle/client.js'),wrapper)
 
 const roots = new Set()
 for (const input of inputs) {
@@ -22,9 +24,11 @@ for (const input of inputs) {
 }
 
 const notes = []
-for (const pkg of [...roots].sort()) {
+for (const path of [...roots].sort()) {
+  const pkg = join(root,path)
   const meta = JSON.parse(await readFile(join(pkg,'package.json'),'utf8'))
   const license = (await readdir(pkg)).find(n=>/^licen[sc]e(\..*)?$/i.test(n))
   notes.push(meta.name+' '+meta.version+' ('+meta.license+')\n'+(license ? await readFile(join(pkg,license),'utf8') : 'https://www.npmjs.com/package/'+meta.name))
 }
-await writeFile('bundle/NOTICE.txt',notes.join('\n\n'))
+await writeFile(join(root,'bundle/NOTICE.txt'),notes.join('\n\n'))
+console.error('client.js',Buffer.byteLength(wrapper),'bytes',imports)

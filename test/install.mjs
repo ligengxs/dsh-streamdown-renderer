@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {copyFile, mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises'
 import {createRequire} from 'node:module'
 import {isAbsolute, join, resolve} from 'node:path'
-import {fileURLToPath,pathToFileURL} from 'node:url'
+import {pathToFileURL} from 'node:url'
 import spec from '../bundle/package.json' with {type:'json'}
 import {setTimeout as delay} from 'node:timers/promises'
 import {start} from './install-host.mjs'
@@ -84,7 +84,7 @@ await writeFile(join(fixture,spec.dsh.bundle.patch),'[]\n')
 const [bad] = JSON.parse(execFileSync('npm',['pack','--ignore-scripts','--json'],{cwd:fixture,encoding:'utf8'}))
 const incompatible = join(fixture,bad.filename)
 const incompatibleHash = createHash('sha256').update(await readFile(incompatible)).digest('hex')
-const installer = fileURLToPath(new URL('../scripts/install.mjs',import.meta.url))
+const installer = join(work,'scripts/install.mjs')
 function run(file,hash,reason,profile='smoke') {
   const child = spawnSync(process.execPath,[installer,'--home',home,'--profile',profile,
     '--tgz',file,'--sha256',hash],{encoding:'utf8'})
@@ -94,8 +94,22 @@ function run(file,hash,reason,profile='smoke') {
 }
 
 async function guarded() {
+  // Verify the prebuilt archive from a matching source tree without build outputs or dev dependencies.
+  for (const dir of ['scripts','bundle','package']) await mkdir(join(work,dir))
+  for (const file of ['scripts/install.mjs','scripts/bundle-files.mjs','bundle/package.json'])
+    await copyFile(new URL('../'+file,import.meta.url),join(work,file))
+  const tar = fromDsh('tar')
+  const altered = join(work,'altered.tgz')
+  const reject = async reason=>run(altered,createHash('sha256').update(await readFile(altered)).digest('hex'),reason,'unknown')
+  for (const file of ['client.js','NOTICE.txt']) {
+    await tar.create({file:altered,gzip:true,filter:path=>path!=='package/'+file},['@'+tgz])
+    await reject(new RegExp('Missing package member: '+file))
+  }
+  await writeFile(join(work,'package/extra.js'),'extra')
+  await tar.create({file:altered,gzip:true},['@'+tgz,'package/extra.js'])
+  await reject(/Unexpected files/)
   const duplicate = join(work,'duplicate.tgz')
-  await fromDsh('tar').create({cwd:fixture,prefix:'package',file:duplicate,gzip:true},
+  await tar.create({cwd:fixture,prefix:'package',file:duplicate,gzip:true},
     ['package.json','package.json'])
   run(duplicate,createHash('sha256').update(await readFile(duplicate)).digest('hex'),/duplicate package member/)
   run(tgz,sha256,/Unknown profile/,'unknown')
@@ -148,7 +162,7 @@ async function guarded() {
   await writeFile(join(linked,app.PROFILE_PATCH_FILENAME),'- id: local-streamdown-renderer\n  disabled: true\n')
   run(tgz,sha256,/Existing Streamdown patch/,'linked')
   console.log(JSON.stringify({name,version,sha256,mode,selected:true,activeHosts:1,get:200,
-    refused:['duplicate-manifest','unknown-profile','repeat','different-path','incompatible',
+    refused:['missing-client','missing-notice','extra-file','duplicate-manifest','unknown-profile','repeat','different-path','incompatible',
       'bad-digest','disabled','link','alias','override'],sentinel:true}))
 }
 

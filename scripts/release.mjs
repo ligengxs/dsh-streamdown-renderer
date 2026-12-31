@@ -33,6 +33,8 @@ export function verifyBundle({event,ref,temp,dsh},run=execute) {
   }
 
   checkedBytes()
+  run('npm',['run','test:built'])
+  checkedBytes()
   run('node',['--expose-internals','test/install.mjs',tgz,out])
   checkedBytes()
   const compat = join(temp,'compat')

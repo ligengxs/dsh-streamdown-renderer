@@ -29,6 +29,11 @@ function fixture(t) {
   const packed = {name:spec.name,version:spec.version,path,sha256,files:['storage.js']}
   const stages = []
   function run(command,args) {
+    if (command==='npm' && args[1]==='test:built') {
+      assert.deepEqual(args,['run','test:built'])
+      stages.push('unit')
+      return
+    }
     if (command==='npm') {
       assert.deepEqual(args,['run','--silent','pack:bundle','--',out])
       stages.push('pack')
@@ -83,7 +88,7 @@ for (const [event,ref] of [['pull_request','refs/pull/5/merge'],['push','refs/he
   test(event+' '+ref+' verifies without staging a release',t=>{
     const {config,run,stages,tested} = fixture(t)
     assert.equal(verifyBundle({...config,event,ref},run),undefined)
-    assert.deepEqual(stages,['pack','install','compat'])
+    assert.deepEqual(stages,['pack','unit','install','compat'])
     assert(!existsSync(tested))
   })
 }
@@ -102,7 +107,7 @@ test('incomplete package cannot be released',t=>{
   assert(!existsSync(tested))
 })
 
-for (const stage of ['pack','install','compat']) {
+for (const stage of ['pack','unit','install','compat']) {
   test(stage+' failure prevents release',t=>{
     const {config,run,stages,tested} = fixture(t)
     assert.throws(()=>verifyBundle(config,(...args)=>{
@@ -122,7 +127,7 @@ test('package substitution during verification prevents release',t=>{
     if (stages.at(-1)==='install') writeFileSync(packed.path,'changed')
     return result
   }),/SHA256 mismatch/)
-  assert.deepEqual(stages,['pack','install'])
+  assert.deepEqual(stages,['pack','unit','install'])
   assert(!existsSync(tested))
 })
 
@@ -132,7 +137,7 @@ const query = ['api','repos/example/demo/commits/tags/'+tag,'--jq','.sha']
 function stagedRelease(t) {
   const {config,run,stages,tested} = fixture(t)
   assert.deepEqual(verifyBundle(config,run),{tag,sha256})
-  assert.deepEqual(stages,['pack','install','compat'])
+  assert.deepEqual(stages,['pack','unit','install','compat'])
   assert.deepEqual(readdirSync(tested).sort(),[filename,filename+'.sha256'])
   assert.deepEqual(readFileSync(join(tested,filename)),bytes)
   assert.equal(readFileSync(join(tested,filename+'.sha256'),'utf8'),sha256+'  '+filename+'\n')

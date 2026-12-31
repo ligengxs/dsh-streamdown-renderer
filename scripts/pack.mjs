@@ -5,9 +5,12 @@ import {mkdir, readFile} from 'node:fs/promises'
 import {join, posix, resolve} from 'node:path'
 import {SourceTextModule} from 'node:vm'
 import spec from '../bundle/package.json' with {type:'json'}
+import {npmCommand} from '../bundle/addons.js'
+import {bundleFiles,languages} from './bundle-files.mjs'
 
 const [destination] = process.argv.slice(2)
 assert(destination, 'Usage: npm run pack:bundle -- <output-directory>')
+await import('../build.mjs')
 const output = resolve(destination)
 const bundle = resolve(import.meta.dirname,'../bundle')
 const read = file => readFile(join(bundle,file),'utf8')
@@ -26,24 +29,25 @@ for (const file of host) {
 }
 const required = [
   ...host, 'package.json', spec.exports['./client'], spec.dsh.bundle.patch,
-  spec.exports['./icon'], 'NOTICE.txt', 'locale/en.json', 'locale/zh.json'
+  spec.exports['./icon'], 'NOTICE.txt', ...languages.map(lang=>'locale/'+lang+'.json')
 ].map(file=>file.replace(/^\.\//,''))
+assert.deepEqual(bundleFiles,[...new Set(required)].sort())
 assert((await read(spec.dsh.bundle.patch)).includes(name), 'Bundle patch must select '+name)
 assert((await read(spec.exports['./client'])).includes(JSON.stringify(name)), 'Client id mismatch')
 assert.match(await read(spec.exports['./icon']), /<svg\b/)
 assert.match(await read('NOTICE.txt'), /^streamdown \S+ \(.+\)/m)
-for (const lang of ['en','zh']) {
+for (const lang of languages) {
   assert(JSON.parse(await read('locale/'+lang+'.json')).meta.title)
 }
 
 await mkdir(output,{recursive:true})
 const args = ['pack','--ignore-scripts','--json','--pack-destination',output]
-const [packed] = JSON.parse(execFileSync(process.execPath,[process.env.npm_execpath,...args],
-  {cwd:bundle,encoding:'utf8'}))
+const [command,argv] = process.env.npm_execpath ? [process.execPath,[process.env.npm_execpath,...args]] : npmCommand(args)
+const [packed] = JSON.parse(execFileSync(command,argv,{cwd:bundle,encoding:'utf8'}))
 assert.equal(packed.name,name)
 assert.equal(packed.version,version)
 const files = packed.files.map(file=>file.path).sort()
-assert.deepEqual(files,[...new Set(required)].sort())
+assert.deepEqual(files,bundleFiles)
 for (const file of packed.files) assert(file.size>0,'Empty package file: '+file.path)
 const path = join(output,packed.filename)
 const sha256 = createHash('sha256').update(await readFile(path)).digest('hex')
