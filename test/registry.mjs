@@ -10,21 +10,17 @@ import {fileURLToPath} from 'node:url'
 import {tmpdir} from 'node:os'
 import {loopback} from './registry-guard.mjs'
 import {download,manager,npmCommand,npmError,registryArgs} from '../bundle/addons.js'
-import {Config,apply} from '../bundle/index.js'
+import {isolatedHost,callAction} from './host-fixture.mjs'
 import {storage} from '../bundle/storage.js'
 
 const name = '@streamdown/sample'
 const mode = process.argv[2]
 const worker = mode==='preflight' || mode==='scenario'
 
-async function call(handler,action) {
-  const req = {method:action?'POST':'GET',headers:{'x-streamdown-action':action,'x-streamdown-package':name}}
-  let status,data
-  await handler(req,{writeHead:s=>{status=s},end:s=>{data=JSON.parse(s)}},{principal:{kind:'owner'}})
-  return {status,data}
-}
+const call = (handler,action)=>callAction(handler,action,name)
 
 if (!worker) test('registry defaults and validation never expose configuration to the route',async t=>{
+  const {host:{Config,apply}} = await isolatedHost(t)
   assert.deepEqual(registryArgs(Config({}).registry),[])
   assert.deepEqual(registryArgs('   '),[])
   assert.deepEqual(registryArgs(' https://example.org/npm '),[

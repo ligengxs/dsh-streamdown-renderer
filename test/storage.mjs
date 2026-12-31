@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {manager,compileAddon} from '../bundle/addons.js'
 import {storage,wrapAddon} from '../bundle/storage.js'
-import {apply,Config} from '../bundle/index.js'
+import {isolatedHost,callAction} from './host-fixture.mjs'
 
 const cjk = 'client.addon-cjk_1.0.8_'+'a'.repeat(32)+'.js'
 const math = 'client.addon-math.1.1.0.'+'b'.repeat(32)+'.js'
@@ -37,12 +37,9 @@ async function fixture(t) {
     const store = storage(root,bundle,switches)
     const handle = manager(root,install,switches,store)
     return {store,call:async(action,row=expected[0],selection='',expectedStatus=200)=>{
-      const headers = {'x-streamdown-package':row.name,'x-streamdown-file':row.file,
-        'x-streamdown-action':action,'x-streamdown-selection':selection}
-      let status,data
-      await handle({method:action?'POST':'GET',headers},{
-        writeHead:code=>{status=code},end:json=>{data=JSON.parse(json)}
-      },{principal:{kind:'owner'}})
+      const {status,data} = await callAction(handle,action,row.name,{
+        'x-streamdown-file':row.file,'x-streamdown-selection':selection
+      })
       assert.equal(status,expectedStatus,String(data))
       return data
     }}
@@ -93,18 +90,42 @@ test('pre-staged files migrate once per profile even on concurrent reads',async 
   assert.deepEqual(await storage(join(dir,'data','streamdown-renderer','second')).list(),[])
 })
 
+test('list and module requests share one migration per mount',async t=>{
+  const {old,root}=await fixture(t)
+  let scans=0
+  const store=storage(root,old,{read(){scans++;return []}})
+  const [rows,source]=await Promise.all([store.list(),store.module(cjk)])
+  assert.equal(rows.length,2)
+  assert.equal(source.toString(),body(cjk))
+  assert.equal(scans,1)
+})
+
+test('a failed write does not cancel the next queued write on another mount',async t=>{
+  const {root}=await fixture(t)
+  const first=storage(root)
+  const next=storage(root)
+  const name=expected[0].name
+  await first.install(name,{file:cjk,source:body(cjk)})
+  await first.remove(await first.list())
+  const stale=first.install(name,{file:cjk,source:body(cjk)})
+  const fresh=next.install(name,{file:replacement,source:body(replacement)})
+  await Promise.all([assert.rejects(stale,/invalid/),fresh])
+  assert.deepEqual((await first.list()).map(row=>row.file),[replacement])
+})
+
 test('interruption between copies never publishes a partial inventory and permits restart',async t=>{
   const {root,stage,mount,switches}=await fixture(t)
   await stage()
   const obstacle = join(root,math)
   await mkdir(obstacle)
-  await assert.rejects(mount().store.list())
+  const session=mount()
+  await assert.rejects(session.store.list())
   assert.equal(await readFile(join(root,cjk),'utf8'),body(cjk))
   assert.deepEqual(switches.read(),[cjk])
   assert.deepEqual(await storage(root).list(),[])
   assert.equal(await storage(root).module(cjk),undefined)
   await rm(obstacle,{recursive:true})
-  assert.deepEqual(await mount().call(),expected)
+  assert.deepEqual(await session.call(),expected)
   assert.deepEqual(await mount().call(),expected)
 })
 
@@ -140,6 +161,7 @@ test('ignore symlinked legacy directory, symlinked files, malformed and unregist
 test('only authenticated peers get registered, intact scripts, other package resources stay with DSH',async t=>{
   const {dir,root,old,stage}=await fixture(t)
   await stage()
+  const {host:{Config,apply}}=await isolatedHost(t)
   const routes=[]
   apply({inject(keys,fn){fn({effect:effect=>effect(),profileContext:{name:'web'},
     dshPath:(...parts)=>join(dir,...parts),webServer:{register:r=>routes.push(r)},

@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createElement} from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
-import {change,decodeList,useAddons} from '../src/addons.js'
+import {decodeList} from '../src/addon-api.js'
+import {change,useAddons} from '../src/addons.js'
 
 function snapshot() {
   let state
@@ -20,7 +21,7 @@ test('install errors stay with each package and a retry only clears its own issu
   const plugin = {type:'cjk',remarkPlugins:[]}
   const source = {request:async()=>({rows:[...rows]}),load:async()=>plugin}
   await change(undefined,undefined,source)
-  assert.equal(snapshot().plugins.cjk,plugin)
+  assert.equal(snapshot().rendering.plugins.cjk,plugin)
   const errors = ['downloadTimeout','npmUnavailable','compileFailed','invalidRegistry','notFound']
   const jobs = errors.map((error,i)=>({pending:'install',target:'@streamdown/sample'+i,error}))
   for (const job of jobs) {
@@ -31,14 +32,14 @@ test('install errors stay with each package and a retry only clears its own issu
     assert.equal(state.target,job.target)
     assert.equal(state.error,job.error)
     assert.deepEqual(state.issues[0],job)
-    assert.deepEqual(state.active,[old.file])
-    assert.equal(state.plugins.cjk,plugin)
+    assert.deepEqual(state.rendering.active,[old.file])
+    assert.equal(state.rendering.plugins.cjk,plugin)
   }
   for (const [i,job] of jobs.entries()) {
     rows.push({name:job.target,enabled:false})
     assert.equal(await change('install',job.target,source),true)
     assert.deepEqual(snapshot().issues,jobs.slice(i+1).reverse())
-    assert.equal(snapshot().plugins.cjk,plugin)
+    assert.equal(snapshot().rendering.plugins.cjk,plugin)
   }
   assert.equal(snapshot().error,'')
 })

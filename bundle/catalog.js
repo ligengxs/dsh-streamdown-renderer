@@ -5,3 +5,7 @@ export const versions = new Map([
 ])
 
 export const validName = name=>typeof name==='string' && /^@streamdown\/[a-z0-9][a-z0-9_.-]{0,79}$/.test(name)
+
+export const isPackageAction = action=>action==='install' || action==='uninstall'
+export const selection = rows=>rows.filter(row=>row.enabled).map(row=>row.file)
+export const downloadErrors = ['downloadTimeout','npmUnavailable','compileFailed','invalidRegistry','notFound']

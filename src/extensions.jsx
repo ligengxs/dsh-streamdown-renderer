@@ -1,16 +1,17 @@
 import React, {useEffect,useState} from 'react'
-import {change,recommended,useAddons,validName,watchPanel} from './addons.js'
+import {isPackageAction,validName} from '../bundle/catalog.js'
+import {change,recommended,useAddons,watchPanel} from './addons.js'
 import css from './extensions.css'
 
 export function Extensions({t}) {
-  const {rows,failed,pending,target,error,issues,readOnly,ready} = useAddons()
+  const {rows,rendering:{failed},pending,target,error,issues,readOnly,ready} = useAddons()
   const [adding,setAdding] = useState(false)
   const [custom,setCustom] = useState('')
   const [submitted,setSubmitted] = useState('')
   useEffect(watchPanel,[])
   const installed = new Map(rows.map(row=>[row.name,row]))
   const names = new Set([...recommended,...installed.keys()])
-  const changing = pending==='install' || pending==='uninstall'
+  const changing = isPackageAction(pending)
   if (changing) names.add(target)
   const value = custom.trim()
   const name = value.includes('/') ? value : '@streamdown/'+value
@@ -75,7 +76,7 @@ export function Extensions({t}) {
       })}
     </ul>
     {error && <div className="sdr-line" role="alert">
-      <div>{issues.length ? issues.map(job=><div key={job.target}>
+      <div>{issues[0]?.error===error ? issues.map(job=><div key={job.target}>
         {job.target+' · '}{t(job.error)}
         {job.pending==='install' && !readOnly && !installed.has(job.target) &&
           <button type="button" disabled={disabled} aria-label={t('retry')+' '+job.target}

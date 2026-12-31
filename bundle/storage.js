@@ -28,9 +28,9 @@ async function atomicWrite(path,data) {
   } finally {await rm(stage,{force:true})}
 }
 
-// A new Host fiber may start while its predecessor is still committing an install.
-const writes = globalThis[Symbol.for(spec.name+'/storage')] ??= new Map()
 export function storage(directory,legacyDirectory,switches) {
+  // A new Host fiber may overlap the previous one's last commit.
+  const writes = globalThis[Symbol.for(spec.name+'/storage')] ??= new Map()
   const root = resolve(directory)
   const index = join(root,'addons-v1.json')
   async function read() {
@@ -45,10 +45,12 @@ export function storage(directory,legacyDirectory,switches) {
   }
 
   async function update(change) {
-    const task = Promise.resolve(writes.get(root)).then(async()=>{
+    async function commit() {
       const files = await read()
       if (await change(files)) await atomicWrite(index,JSON.stringify(files))
-    })
+    }
+    // Each caller observes its own failure. The next writer rereads the index.
+    const task = Promise.resolve(writes.get(root)).then(commit,commit)
     writes.set(root,task)
     try {await task}
     finally {if (writes.get(root)===task) writes.delete(root)}
@@ -79,6 +81,24 @@ export function storage(directory,legacyDirectory,switches) {
     }
   }
 
+  async function repair(file,hash,path) {
+    if (!hash || await check(file,hash,true)) return
+    // A repair source can disappear or become inaccessible after the scan.
+    // Only skip this candidate, without relaxing the initial import below.
+    let copy
+    try {copy = await readFile(path)}
+    catch (err) {
+      if (['ENOENT','EACCES','EPERM','EISDIR','ENOTDIR'].includes(err.code)) return
+      throw err
+    }
+    if (digest(copy)!==hash) return
+    const target = join(root,file)
+    const stat = await lstat(target).catch(err=>{
+      if (err.code!=='ENOENT') throw err
+    })
+    if (!stat || stat.isFile()) await atomicWrite(target,copy)
+  }
+
   // Any recorded ID, including an uninstall tombstone, blocks automatic adoption
   // of another legacy version. Explicit installs still accept a fresh ID.
   async function migrate(files) {
@@ -98,22 +118,7 @@ export function storage(directory,legacyDirectory,switches) {
       if (!row || !entry.isFile()) continue
       const path = join(entry.parentPath,file)
       if (names.has(row.name)) {
-        const hash = files[file]
-        if (!hash || await check(file,hash,true)) continue
-        // A repair source can disappear or become inaccessible after the scan.
-        // Only skip this candidate, without relaxing the initial import below.
-        let copy
-        try {copy = await readFile(path)}
-        catch (err) {
-          if (['ENOENT','EACCES','EPERM','EISDIR','ENOTDIR'].includes(err.code)) continue
-          throw err
-        }
-        if (digest(copy)!==hash) continue
-        const target = join(root,file)
-        const stat = await lstat(target).catch(err=>{
-          if (err.code!=='ENOENT') throw err
-        })
-        if (!stat || stat.isFile()) await atomicWrite(target,copy)
+        await repair(file,files[file],path)
         continue
       }
       const source = await readFile(path,'utf8')
@@ -125,11 +130,14 @@ export function storage(directory,legacyDirectory,switches) {
     return changed
   }
 
-  let migrated = false
+  let migration
   async function inventory() {
-    if (legacyDirectory && !migrated) {
-      await update(migrate)
-      migrated = true
+    if (legacyDirectory) {
+      migration ??= update(migrate).catch(err=>{
+        migration = undefined
+        throw err
+      })
+      await migration
     }
     return read()
   }

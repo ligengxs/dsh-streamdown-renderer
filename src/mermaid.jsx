@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react'
 
-import {withTimeout} from './addons.js'
+import {withTimeout} from './plugins.js'
 
 let serial = 0
 
