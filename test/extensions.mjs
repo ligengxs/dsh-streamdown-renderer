@@ -7,6 +7,7 @@ import {renderToStaticMarkup} from 'react-dom/server'
 import {decodeList} from '../src/addon-api.js'
 import {activate,withTimeout} from '../src/plugins.js'
 import {manager} from '../bundle/addons.js'
+import {versions} from '../bundle/catalog.js'
 import {storage,wrapAddon} from '../bundle/storage.js'
 import {isolatedHost,requestHost} from './host-fixture.mjs'
 import {client,clientState,setupClient,Options,options,render,messages,locales,text} from './client-fixture.mjs'
@@ -41,7 +42,10 @@ function assertExtensionRows(html,names,installed=[]) {
    assert.equal(toggle.includes('disabled=""'),!present)
  }
 }
-test('reserved rows, custom install, independent switches and removal',async()=>{
+test('code stays fourth before installation, while installed and after removal',async()=>{
+ assert.deepEqual(client.recommended,['@streamdown/cjk','@streamdown/math','@streamdown/mermaid','@streamdown/code'])
+ const name = '@streamdown/code'
+ assert.equal(versions.get(name),'2.0.2')
  let installed = []
  const code = {type:'code-highlighter',highlight(){},supportsLanguage(){},getThemes(){}}
  const api = {request:inventory(()=>installed),load:async()=>({code})}
@@ -52,47 +56,67 @@ test('reserved rows, custom install, independent switches and removal',async()=>
  assert.doesNotMatch(html,/<form|<details|aria-label="卸载/)
  assert.match(html,/aria-expanded="false"[^>]*>[^]*?添加扩展/)
  assert.deepEqual(client.inject,['slots','locale'])
- const name = '@streamdown/code'
- installed = [{name,file:'code.js',version:'2.0.2'}]
+ installed = [{name,file:'code.js',version:versions.get(name)}]
  await client.change('install',name,api)
- assert.equal(options().match(/<li>/g).length,4)
+ assertExtensionRows(options(),client.recommended,[name])
  assert.equal(options().match(/role="switch"/g).length,4)
  assert.match(options(),/title="@streamdown\/code · v2\.0\.2"/)
  assert.match(options(),/aria-label="卸载 @streamdown\/code"/)
  assert.match(options(),/aria-checked="false" aria-label="启用 @streamdown\/code"/)
  assert.doesNotMatch(options(),/aria-checked="true"/)
+ assert.equal(clientState(client).rendering.plugins.code,undefined)
  await client.change('toggle',name,api)
  assert.match(options(),/aria-checked="true" aria-label="启用 @streamdown\/code"/)
+ assert.equal(clientState(client).rendering.plugins.code,code)
  await client.change('toggle',name,api)
  assert.match(options(),/卸载 @streamdown\/code/)
  assert.doesNotMatch(options(),/aria-checked="true"/)
+ assert.equal(clientState(client).rendering.plugins.code,undefined)
+ assert.match(render([text('~~~js\nconst a = 1\n~~~')]),/<span class="hljs-keyword">const<\/span>/)
  installed = []
  await client.change('uninstall',name,api)
- assert.equal(options().match(/<li>/g).length,3)
- assert.equal(options().match(/role="switch" aria-checked="false" disabled=""/g).length,3)
+ assertExtensionRows(options(),client.recommended)
+ assert.equal(options().match(/role="switch" aria-checked="false" disabled=""/g).length,4)
+})
+test('code cannot replace an enabled custom highlighter',async()=>{
+ const custom = '@streamdown/custom-code'
+ const installed = [{name:'@streamdown/code',file:'code.js'},{name:custom,file:'custom.js'}]
+ const api = {request:inventory(()=>installed),load:async()=>({
+   code:{type:'code-highlighter',highlight(){},supportsLanguage(){},getThemes(){}}
+ })}
+ await client.change('install',custom,api)
+ assertExtensionRows(options(),[...client.recommended,custom],installed.map(row=>row.name))
+ assert.ok(await client.change('toggle',custom,api))
+ assert.equal(await client.change('toggle','@streamdown/code',api),false)
+ assert.equal(clientState(client).error,'conflict')
+ assert.deepEqual(clientState(client).rendering.active,['custom.js'])
+ assert.ok(await client.change('toggle',custom,api))
+ installed.pop()
+ await client.change('uninstall',custom,api)
+ assertExtensionRows(options(),client.recommended,['@streamdown/code'])
 })
 test('recommended and custom extensions keep their names, order and actions in a mixed list',async()=>{
  const longName = '@streamdown/'+'a'.repeat(80)
- const installed = [longName,'@streamdown/math','@streamdown/code']
+ const installed = [longName,'@streamdown/math','@streamdown/code','@streamdown/extra']
  const rows = installed.map(name=>({name,file:name+'.js'}))
  await client.change('refresh',undefined,{request:async()=>({rows})})
- assertExtensionRows(options(),[...client.recommended,longName,'@streamdown/code'],installed)
+ assertExtensionRows(options(),[...client.recommended,longName,'@streamdown/extra'],installed)
  await client.change('refresh',undefined,{request:async()=>({rows:[]})})
 })
 test('a fresh panel keeps the pending custom row without its input value',async()=>{
- const name = '@streamdown/code'
+ const name = '@streamdown/extra'
  const job = Promise.withResolvers()
  const api = {request:()=>job.promise}
  const pending = client.change('install',name,api)
  assert.equal(await client.change(undefined,undefined,api),false)
  for (let i=0;i<2;i++) {
    const panel = options()
-   assert.match(panel,/<progress aria-label="安装中… @streamdown\/code"/)
-   assert.equal(panel.match(/<li>/g).length,4)
+   assert.match(panel,/<progress aria-label="安装中… @streamdown\/extra"/)
+   assert.equal(panel.match(/<li>/g).length,5)
  }
- job.resolve({rows:[{name,file:'code.js',version:'2.0.2'}]})
+ job.resolve({rows:[{name,file:'extra.js',version:'1.0.0'}]})
  await pending
- assert.match(options(),/卸载 @streamdown\/code/)
+ assert.match(options(),/卸载 @streamdown\/extra/)
  assert.doesNotMatch(options(),/安装中/)
 })
 test('a returning client recovers progress from the host until completion',async t=>{
@@ -108,7 +132,7 @@ test('a returning client recovers progress from the host until completion',async
  const install = call('POST')
  await client.change(undefined,undefined,api)
  assert.match(options(),/安装中… @streamdown\/math/)
- assert.equal(options().match(/<li>/g).length,3)
+ assert.equal(options().match(/<li>/g).length,4)
  await client.change(undefined,undefined,api)
  assert.match(options(),/安装中… @streamdown\/math/)
  await client.change(undefined,undefined,{request:async()=>{throw Error('network')}})
@@ -124,16 +148,16 @@ test('a returning client recovers progress from the host until completion',async
  assert.doesNotMatch(options(),/安装中/)
 })
 test('a failed installation after reload releases the controls and reports failure',async()=>{
- const remote = {pending:'install',target:'@streamdown/code'}
+ const remote = {pending:'install',target:'@streamdown/extra'}
  const api = {request:async()=>({rows:[],remote})}
  await client.change(undefined,undefined,api)
- assert.match(options(),/安装中… @streamdown\/code/)
+ assert.match(options(),/安装中… @streamdown\/extra/)
  await client.change(undefined,undefined,{request:async()=>({rows:[]})})
  const panel = options()
  assert.match(panel,/未确认安装结果/)
  assert.doesNotMatch(panel,/安装中/)
  assert.match(panel,/aria-busy="false"/)
- assert.equal(panel.match(/<li>/g).length,3)
+ assertExtensionRows(panel,client.recommended)
 })
 test('polling backs off to manual refresh after repeated connection failures',async()=>{
  const remote = {pending:'install',target:'@streamdown/code'}

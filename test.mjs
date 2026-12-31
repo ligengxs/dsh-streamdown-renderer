@@ -1,5 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
+import {createElement} from 'react'
+import {renderToStaticMarkup} from 'react-dom/server'
 import {createRequire} from 'node:module'
 import {h} from 'hastscript'
 import {parts,visibleReasoning} from './src/content.js'
@@ -30,6 +32,7 @@ test('the shipped factory mounts the same slots and renders the same Markdown as
  assert.deepEqual(shipped.entry,entry)
  assert.deepEqual(shipped.settings,settings)
  assert.deepEqual(shipped.locales,locales)
+ assert.equal(renderToStaticMarkup(createElement(shipped.Options,{t:key=>messages[key]})),options())
  const blocks = [text('> [!TIP]\n> **内容**\n\n[文件](main.js#L5)\n\n~~~js\nconst a = 1\n~~~')]
  for (const status of ['running','settled']) {
    const html = render(blocks,status)

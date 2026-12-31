@@ -42,7 +42,7 @@ export function Extensions({t}) {
         </button>}
     </div>
     {adding && !readOnly && <form onSubmit={submit}>
-      <label>{t('custom')}<input type="text" placeholder="@streamdown/code"
+      <label>{t('custom')}<input type="text" placeholder="@streamdown/…"
         autoComplete="off" spellCheck={false} value={custom} disabled={disabled}
         onChange={event=>{setSubmitted('');setCustom(event.target.value)}}/></label>
       <button type="submit" data-action="install" title={scopeLabel} disabled={disabled || !valid || duplicate}>{t('install')}</button>

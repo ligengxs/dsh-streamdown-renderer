@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Streamdown 图文渲染",
-    "description": "在对话中渲染 Markdown，可按需安装中文排版、数学公式和 Mermaid 图表扩展。"
+    "description": "在对话中渲染 Markdown，可按需安装中文排版、数学公式、Mermaid 图表和代码高亮扩展。"
   }
 }

@@ -81,7 +81,7 @@ node -e 'const actual = require("node:crypto").createHash("sha256")
 
 支持自选源时，`registry` 留空会沿用 DSH 运行账号的 npm 配置。指定地址后，普通包和 `@streamdown` 作用域包都从该源下载。请选择同时提供这些包及其依赖的可信源。地址中不能包含用户名、密码、查询参数（`?`）或片段（`#`）。
 
-1. 打开「插件」→「Streamdown 图文渲染」→「扩展」。在 `@streamdown/cjk`（中文排版）、`@streamdown/math`（公式）或 `@streamdown/mermaid`（图表）旁点「安装」。也可点「添加扩展」，输入兼容的 `@streamdown/` 包名。
+1. 打开「插件」→「Streamdown 图文渲染」→「扩展」。在 `@streamdown/cjk`（中文排版）、`@streamdown/math`（公式）、`@streamdown/mermaid`（图表）或 `@streamdown/code`（代码高亮）旁点「安装」。也可点「添加扩展」，输入兼容的 `@streamdown/` 包名。
 2. 安装完成后打开该行开关。若提示冲突，先关闭同类型扩展。刷新后核对开关和版本（鼠标悬停在包名上）。例如，启用 Mermaid 后，请助手用 `mermaid` 代码块回复 `graph LR; A-->B`，等回复结束后检查图表。
 3. 暂停使用时关闭开关。要移除单个扩展，先关闭它，再点该行「卸载」。
 

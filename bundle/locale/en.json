@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Streamdown for chat",
-    "description": "Render Markdown in chats and install optional extensions for CJK typography, math formulas, and Mermaid diagrams."
+    "description": "Render Markdown in chats and install optional extensions for CJK typography, math formulas, Mermaid diagrams, and syntax highlighting."
   }
 }
